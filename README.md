@@ -4,7 +4,7 @@
 
 [![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Docker](https://img.shields.io/badge/Docker-Containerized-2496ED?style=flat-square&logo=docker&logoColor=white)](./Dockerfile)
-[![CI](https://img.shields.io/badge/GitHub_Actions-Automated_CI-2088FF?style=flat-square&logo=githubactions&logoColor=white)](./.github/workflows/ci.yml)
+[![CI](https://github.com/HaiderSalim/JobPulse/actions/workflows/ci.yml/badge.svg)](https://github.com/HaiderSalim/JobPulse/actions/workflows/ci.yml)
 [![NLP](https://img.shields.io/badge/scikit--learn-TF--IDF_Cosine-F7931E?style=flat-square)](https://scikit-learn.org/)
 
 JobPulse is a modular, **2,300+ line Python ingestion and ranking pipeline** designed for Linux environments and containerized execution. It aggregates engineering roles across global and Japan-focused tech job boards (including **TokyoDev**, **Japan Dev**, Remotive, RemoteOK, RSS feeds, LinkedIn, and Indeed), parses candidate `.docx` / `.pdf` CVs, and ranks roles using **TF-IDF vectorization and cosine-similarity scoring**.
