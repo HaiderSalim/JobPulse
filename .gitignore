@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+job_finder.config
+*.csv
+*.docx
+*.pdf
+playwright_profile/
+output/
