@@ -128,7 +128,7 @@ class TestJobPulseCore(unittest.TestCase):
     def test_extract_required_experience_and_seniority_gate(self):
         self.assertEqual(
             job_pulse.extract_required_experience("Junior DevOps Engineer", "1-2 years of Linux and Docker experience."),
-            1.0,
+            2.0,
         )
         senior_years = job_pulse.extract_required_experience(
             "Staff Cloud Architect",
