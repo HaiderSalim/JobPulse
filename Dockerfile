@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY job_pulse.py test_system.py job_finder.example.config ./
+COPY job_pulse.py test_system.py job_pulse.example.config job_finder.example.config ./
 
 RUN useradd --create-home appuser && chown -R appuser:appuser /app
 USER appuser

@@ -36,7 +36,7 @@ except Exception:
 # ⚙️ 1. CONFIGURATION LOADER (.config / JSON SUPPORT)
 # =====================================================================
 
-CONFIG_FILE_NAME = "job_finder.config"
+CONFIG_FILE_NAME = "job_pulse.config"
 
 DEFAULT_CONFIG = {
     "profile": {
@@ -174,8 +174,10 @@ def load_configuration(config_file_path=None):
     """Loads configuration from .config or JSON file, falling back to defaults."""
     target_path = config_file_path or CONFIG_FILE_NAME
     if not os.path.exists(target_path):
-        if os.path.exists("config.json"):
-            target_path = "config.json"
+        for fallback in ("job_finder.config", "config.json"):
+            if os.path.exists(fallback):
+                target_path = fallback
+                break
         else:
             try:
                 with open(target_path, "w", encoding="utf-8") as f:
@@ -2361,7 +2363,7 @@ def main():
     if auto_apply_cfg.get("enable_auto_apply", False) and not args.scrape_only:
         run_playwright_auto_apply(saved_queue_file, applicant_info, auto_apply_cfg)
     else:
-        print("\n💡 Tip: Run with `python \"Jobs Finder.py\" --apply-only` to launch the browser application queue anytime.")
+        print("\n💡 Tip: Run with `python job_pulse.py --apply-only` to launch the browser application queue anytime.")
 
 if __name__ == "__main__":
     main()

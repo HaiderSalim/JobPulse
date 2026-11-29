@@ -7,7 +7,8 @@ on:
     branches: [main]
 
 jobs:
-  lint-and-verify:
+  unit-tests-and-container:
+    name: Unit Tests & Container Smoke Check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,12 +17,19 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: "pip"
 
-      - name: Compile & Syntax Verification
+      - name: Install Dependencies
+        run: pip install -r requirements.txt
+
+      - name: Bytecode & Syntax Check
         run: python3 -m py_compile job_pulse.py test_system.py
 
-      - name: Validate Example Configuration JSON
-        run: python3 -c "import json; json.load(open('job_finder.example.config'))"
+      - name: Run Deterministic Unit Test Suite
+        run: python3 -m unittest discover -v
 
-      - name: Build Container Image
+      - name: Build Non-Root Container Image
         run: docker build -t jobpulse:ci .
+
+      - name: Execute Unit Tests Inside Container
+        run: docker run --rm --entrypoint python3 jobpulse:ci -m unittest discover -v
