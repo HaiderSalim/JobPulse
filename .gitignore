@@ -2,8 +2,11 @@ __pycache__/
 *.pyc
 .venv/
 job_finder.config
+job_pulse.config
+*.local.json
 *.csv
 *.docx
 *.pdf
 playwright_profile/
 output/
+applications/

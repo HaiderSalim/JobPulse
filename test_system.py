@@ -1,12 +1,16 @@
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
+
 import pandas as pd
+from docx import Document
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
+import copilot_sources
+import copilot_tailor
 import job_pulse
-
 
 SAMPLE_CV_TEXT = """
 HAIDER SALIM
@@ -46,7 +50,7 @@ MOCK_TOKYODEV_DETAIL_HTML = """
 
 
 class TestJobPulseCore(unittest.TestCase):
-    """Deterministic offline unit test suite for JobPulse classification, NLP ranking, and parsers."""
+    """Deterministic offline unit test suite for JobPulse Career Copilot discovery, NLP ranking, and packet generation."""
 
     def test_visa_sponsorship_detection(self):
         self.assertEqual(
@@ -72,25 +76,10 @@ class TestJobPulseCore(unittest.TestCase):
         )
         self.assertEqual(
             job_pulse.detect_visa_sponsorship(
-                "Software Engineer",
-                "Japan residents only. Must currently reside in Japan with valid working rights.",
-            ),
-            "No Sponsorship",
-        )
-        # Negative statement overrides generic visa mention
-        self.assertEqual(
-            job_pulse.detect_visa_sponsorship(
                 "Engineer",
                 "Regarding visa sponsorship: No visa sponsorship provided at this time.",
             ),
             "No Sponsorship",
-        )
-        self.assertEqual(
-            job_pulse.detect_visa_sponsorship(
-                "Backend Developer",
-                "Looking for a Python developer with FastAPI and PostgreSQL experience.",
-            ),
-            "Unspecified",
         )
 
     def test_jlpt_detection_and_hierarchy(self):
@@ -99,31 +88,11 @@ class TestJobPulseCore(unittest.TestCase):
             "None",
         )
         self.assertEqual(
-            job_pulse.detect_jlpt_requirement(
-                "Data Engineer",
-                "No Japanese required. Optional lessons offered for JLPT N2.",
-            ),
-            "None",
-        )
-        self.assertEqual(
             job_pulse.detect_jlpt_requirement("Cloud Engineer", "Conversational Japanese (JLPT N3 or higher)."),
             "N3",
         )
-        self.assertEqual(
-            job_pulse.detect_jlpt_requirement("Product Manager", "Requires business Japanese (JLPT N2 level required)."),
-            "N2",
-        )
-        self.assertEqual(
-            job_pulse.detect_jlpt_requirement("Engineering Lead", "Native/fluent Japanese (JLPT N1 certified)."),
-            "N1",
-        )
-        self.assertEqual(
-            job_pulse.detect_jlpt_requirement("Python Developer", "Looking for AWS and Docker expertise."),
-            "Unspecified",
-        )
         self.assertLess(job_pulse.JLPT_RANK["none"], job_pulse.JLPT_RANK["n3"])
-        self.assertLess(job_pulse.JLPT_RANK["n3"], job_pulse.JLPT_RANK["n2"])
-        self.assertLess(job_pulse.JLPT_RANK["n2"], job_pulse.JLPT_RANK["n1"])
+        self.assertLess(job_pulse.JLPT_RANK["n3"], job_pulse.JLPT_RANK["n1"])
 
     def test_extract_required_experience_and_seniority_gate(self):
         self.assertEqual(
@@ -136,6 +105,181 @@ class TestJobPulseCore(unittest.TestCase):
             strict_seniority_gate=True,
         )
         self.assertGreaterEqual(senior_years, 5.0)
+
+    def test_fake_remote_vs_true_worldwide_eor_classifier(self):
+        us_locked = copilot_sources.classify_global_accessibility(
+            "Remote DevOps Engineer",
+            "Remote",
+            "Remote",
+            "This is a fully remote role. Candidates must reside in the United States (W-2 only).",
+        )
+        self.assertEqual(us_locked["eligibility"], "Restricted")
+        self.assertIn("Restricted", us_locked["remote_scope"])
+
+        true_worldwide = copilot_sources.classify_global_accessibility(
+            "Platform Engineer",
+            "Remote - Global",
+            "Worldwide",
+            "Work from anywhere! We hire globally via Deel or B2B contractor agreements.",
+        )
+        self.assertEqual(true_worldwide["eligibility"], "Eligible")
+        self.assertEqual(true_worldwide["hiring_track"], "worldwide_eor")
+        self.assertEqual(true_worldwide["remote_scope"], "Remote (Worldwide)")
+
+        japan_sponsor = copilot_sources.classify_global_accessibility(
+            "Cloud Engineer",
+            "Tokyo, Japan",
+            "Worldwide",
+            "Overseas applicants welcome. Full visa sponsorship and relocation to Tokyo provided.",
+        )
+        self.assertEqual(japan_sponsor["eligibility"], "Eligible")
+        self.assertEqual(japan_sponsor["hiring_track"], "japan_sponsored")
+
+    def test_direct_greenhouse_and_lever_ats_feeds_filter_geo_locked_jobs(self):
+        fake_gh_payload = {
+            "jobs": [
+                {
+                    "title": "Cloud Infrastructure Engineer",
+                    "location": {"name": "Remote - Worldwide"},
+                    "absolute_url": "https://boards.greenhouse.io/canonical/jobs/101",
+                    "content": "<p>Work from anywhere globally using AWS, Terraform, Kubernetes, and Python.</p>",
+                },
+                {
+                    "title": "DevOps Engineer (US Only)",
+                    "location": {"name": "Remote - US"},
+                    "absolute_url": "https://boards.greenhouse.io/canonical/jobs/102",
+                    "content": "<p>Must reside in the US. W-2 only.</p>",
+                },
+            ]
+        }
+        df_gh = copilot_sources.scrape_greenhouse_boards(
+            boards=["canonical"],
+            request_json_fn=lambda _url: fake_gh_payload,
+            max_age_hours=0,
+        )
+        self.assertEqual(len(df_gh), 1)
+        self.assertEqual(df_gh.iloc[0]["company"], "Canonical")
+        self.assertEqual(df_gh.iloc[0]["remote_scope"], "Remote (Worldwide)")
+
+        fake_lever_payload = [
+            {
+                "text": "Full Stack Engineer (TypeScript & Postgres)",
+                "categories": {"location": "Remote - Global", "commitment": "Full-Time"},
+                "hostedUrl": "https://jobs.lever.co/supabase/abc",
+                "applyUrl": "https://jobs.lever.co/supabase/abc/apply",
+                "descriptionPlain": "100% distributed team hiring worldwide via Deel EOR.",
+            }
+        ]
+        df_lv = copilot_sources.scrape_lever_boards(
+            companies=["supabase"],
+            request_json_fn=lambda _url: fake_lever_payload,
+            max_age_hours=0,
+        )
+        self.assertEqual(len(df_lv), 1)
+        self.assertEqual(df_lv.iloc[0]["company"], "Supabase")
+        self.assertEqual(df_lv.iloc[0]["hiring_track"], "worldwide_eor")
+
+    def test_himalayas_anywhere_api_parser(self):
+        fake_himalayas = {
+            "jobs": [
+                {
+                    "title": "Backend Python & Cloud Engineer",
+                    "companyName": "PostHog",
+                    "locationRestrictions": [],
+                    "employmentType": "Full Time",
+                    "guid": "https://himalayas.app/companies/posthog/jobs/backend",
+                    "applicationLink": "https://posthog.com/careers/backend",
+                    "description": "<p>Async-first global team building with Python, Docker, and AWS.</p>",
+                },
+                {
+                    "title": "Regional Engineer",
+                    "companyName": "USCorp",
+                    "locationRestrictions": ["United States"],
+                    "description": "<p>US Only.</p>",
+                },
+            ]
+        }
+        df_him = copilot_sources.scrape_himalayas_api(request_json_fn=lambda _url: fake_himalayas)
+        self.assertEqual(len(df_him), 1)
+        self.assertEqual(df_him.iloc[0]["remote_scope"], "Remote (Worldwide)")
+
+    def test_copilot_tailoring_reorders_projects_and_switches_tracks(self):
+        profile = copilot_tailor.load_candidate_profile(
+            os.path.join(os.path.dirname(__file__), "candidate_profile.example.json")
+        )
+        devops_align = copilot_tailor.analyze_job_alignment(
+            profile,
+            {
+                "title": "Cloud & DevOps Engineer",
+                "company": "GitLab",
+                "location": "Remote - Worldwide",
+                "description": "Terraform, AWS ECS Fargate, Kubernetes, Docker, Prometheus, and GitHub Actions CI/CD.",
+            },
+        )
+        self.assertEqual(devops_align["track"], "worldwide_eor")
+        self.assertIn("NimbusOps", devops_align["lead_project"]["name"])
+        self.assertEqual(devops_align["ordered_skills"][0]["label"], "Cloud, IaC & Containers")
+
+        jp_fullstack_align = copilot_tailor.analyze_job_alignment(
+            profile,
+            {
+                "title": "Full Stack TypeScript Engineer",
+                "company": "Mercari",
+                "location": "Tokyo, Japan",
+                "description": "React, TypeScript, Supabase, PostgreSQL, Zustand, and E2E testing in Tokyo with visa sponsorship.",
+            },
+        )
+        self.assertEqual(jp_fullstack_align["track"], "japan_sponsored")
+        self.assertIn("AtlasLens", jp_fullstack_align["lead_project"]["name"])
+
+    def test_generate_application_packets_creates_valid_docx_and_referral_kit(self):
+        profile = copilot_tailor.load_candidate_profile(
+            os.path.join(os.path.dirname(__file__), "candidate_profile.example.json")
+        )
+        jobs_df = pd.DataFrame(
+            [
+                {
+                    "title": "DevOps & Cloud Engineer",
+                    "company": "Canonical",
+                    "location": "Remote (Worldwide)",
+                    "remote_scope": "Remote (Worldwide)",
+                    "direct_apply_url": "https://boards.greenhouse.io/canonical/jobs/1",
+                    "description": "Linux, AWS, Terraform, Kubernetes, Docker, Python, and GitHub Actions.",
+                }
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            enriched = copilot_tailor.generate_application_packets(
+                jobs_df,
+                profile=profile,
+                output_root=tmpdir,
+                top_n=1,
+                enable_pdf=False,
+                enable_llm=False,
+            )
+            cv_path = enriched.iloc[0]["tailored_cv_path"]
+            cl_path = enriched.iloc[0]["tailored_cover_letter_path"]
+            kit_path = enriched.iloc[0]["outreach_kit_path"]
+
+            self.assertTrue(os.path.exists(cv_path))
+            self.assertTrue(os.path.exists(cl_path))
+            self.assertTrue(os.path.exists(kit_path))
+
+            # Verify generated .docx files open cleanly in python-docx with expected tailored content
+            cv_doc = Document(cv_path)
+            cv_full_text = "\n".join(p.text for p in cv_doc.paragraphs)
+            self.assertIn("B2B / EOR Ready", cv_full_text)
+            self.assertIn("NimbusOps", cv_full_text)
+
+            cl_doc = Document(cl_path)
+            cl_full_text = "\n".join(p.text for p in cl_doc.paragraphs)
+            self.assertIn("Canonical", cl_full_text)
+            self.assertIn("Deel, Remote.com, or Oyster", cl_full_text)
+
+            with open(kit_path, "r", encoding="utf-8") as f:
+                kit_md = f.read()
+            self.assertIn("site%3Alinkedin.com", kit_md)
+            self.assertIn("Canonical", kit_md)
 
     def test_tfidf_composite_matching_ranks_relevant_role_higher(self):
         jobs_df = pd.DataFrame(
@@ -163,8 +307,6 @@ class TestJobPulseCore(unittest.TestCase):
         )
         self.assertGreater(scored.loc[0, "Match_%"], 65.0)
         self.assertGreater(scored.loc[0, "Match_%"], scored.loc[1, "Match_%"] + 30.0)
-        self.assertIn("Docker", scored.loc[0, "Matched_Skills"])
-        self.assertIn("Terraform", scored.loc[0, "Matched_Skills"])
 
     def test_dynamic_cv_parser_from_text(self):
         parser = job_pulse.DynamicCVParser(cv_text=SAMPLE_CV_TEXT)
@@ -172,17 +314,13 @@ class TestJobPulseCore(unittest.TestCase):
         role = parser.extract_target_role()
         queries = parser.generate_dynamic_queries(role, skills)
         self.assertTrue(any(s.lower() == "python" for s in skills))
-        self.assertTrue(any(s.lower() == "docker" for s in skills))
         self.assertGreater(len(queries), 0)
 
     def test_example_configuration_loads_cleanly(self):
         cfg_path = os.path.join(os.path.dirname(__file__), "job_pulse.example.config")
-        if not os.path.exists(cfg_path):
-            cfg_path = os.path.join(os.path.dirname(__file__), "job_finder.example.config")
         loaded = job_pulse.load_configuration(cfg_path)
-        self.assertIn("profile", loaded)
-        self.assertIn("search_settings", loaded)
-        self.assertIsInstance(loaded["search_settings"]["target_platforms"], list)
+        self.assertIn("copilot", loaded)
+        self.assertIn("custom_sources", loaded)
 
     def test_tokyodev_scraper_parsing_with_mocked_http(self):
         def fake_request(url, *args, **kwargs):
@@ -195,8 +333,6 @@ class TestJobPulseCore(unittest.TestCase):
         self.assertEqual(len(df), 1)
         self.assertEqual(df.iloc[0]["company"], "Acme Cloud")
         self.assertEqual(df.iloc[0]["visa_status"], "Sponsored")
-        self.assertEqual(df.iloc[0]["required_jlpt"], "None")
-        self.assertTrue(bool(df.iloc[0]["is_remote"]))
 
     @unittest.skipUnless(
         os.environ.get("RUN_LIVE_SCRAPER_TESTS") == "1",

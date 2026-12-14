@@ -1,0 +1,98 @@
+{
+  "identity": {
+    "name": "Alex Morgan",
+    "default_headline": "CLOUD, DEVOPS & FULL-STACK SOFTWARE ENGINEER",
+    "devops_headline": "CLOUD & DEVOPS SOFTWARE ENGINEER",
+    "fullstack_headline": "FULL-STACK & CLOUD SOFTWARE ENGINEER",
+    "location": "Remote / Relocation-Ready",
+    "phone": "(+1) 555-010-9988",
+    "email": "alex@example.com",
+    "portfolio_url": "https://example.dev",
+    "github_url": "https://github.com/example",
+    "linkedin_url": "https://www.linkedin.com/in/example",
+    "university_name": "State University of Technology",
+    "degree": "Bachelor of Science in Software Engineering (BS SE) | CGPA: 3.50 / 4.00",
+    "graduation_span": "2022 – 2026",
+    "coursework": "Data Structures & Algorithms, Operating Systems, Computer Networks, Database Systems"
+  },
+  "positioning": {
+    "years_summary": "1.5+ years of software engineering experience spanning enterprise cloud operations, CI/CD automation, and full-stack development",
+    "worldwide_eor_line": "Available globally as an independent B2B contractor or via Employer of Record (Deel, Remote.com, Oyster) with strong async written communication and flexible UTC overlap.",
+    "japan_relocation_line": "Committed to relocating to Japan with full Engineer Visa sponsorship eligibility; actively studying Japanese (JLPT N5 in Dec 2026; targeting JLPT N4/N3 in Jul 2027)."
+  },
+  "skill_categories": [
+    {
+      "label": "Cloud, IaC & Containers",
+      "tags": ["aws", "terraform", "docker", "kubernetes", "ecs", "fargate", "lambda", "s3", "vpc", "linux", "iac"],
+      "items": "AWS (EC2, ECS Fargate, Lambda, S3, VPC, Step Functions, CloudWatch), Terraform (IaC), Docker, Kubernetes (Kustomize, HPA), Linux / Unix"
+    },
+    {
+      "label": "CI/CD, DevOps & Observability",
+      "tags": ["ci/cd", "github actions", "jenkins", "prometheus", "splunk", "cloudwatch", "caddy", "e2e", "devops", "sre"],
+      "items": "GitHub Actions, Jenkins, Git, Caddy, Prometheus (/metrics), Splunk Cloud, AWS CloudWatch, Maestro (Automated E2E)"
+    },
+    {
+      "label": "Backend & Distributed Systems",
+      "tags": ["python", "fastapi", "django", "java", "kafka", "flink", "rest", "api", "backend", "caching"],
+      "items": "Python (FastAPI, Django DRF), Java (Servlets, JSP), RESTful APIs, Apache Kafka (AWS MSK), Apache Flink, Server-Side Caching"
+    },
+    {
+      "label": "Frontend & Databases",
+      "tags": ["typescript", "react", "postgres", "postgresql", "sql", "oracle", "dynamodb", "mongodb", "frontend", "fullstack"],
+      "items": "TypeScript, React, React Native (Expo Router), Zustand, PostgreSQL (Supabase), DynamoDB, Oracle SQL / PL-SQL, MySQL"
+    },
+    {
+      "label": "Languages",
+      "tags": ["python", "typescript", "javascript", "sql", "bash", "java", "c#"],
+      "items": "Python, TypeScript, JavaScript (ES6+), SQL, PL/SQL, Bash, Java, C#"
+    }
+  ],
+  "experience": [
+    {
+      "role": "Software / Support Consultant",
+      "company": "Enterprise Cloud Consulting",
+      "dates": "Dec 2025 – Present | Remote",
+      "bullets": [
+        "Maintain, debug, and enhance enterprise web applications (Java, Servlets, JSP, RESTful integrations) for international clients within an English-speaking distributed engineering team.",
+        "Execute 7–8 weekly deployments across multi-stage Linux CI/CD pipelines (Jenkins, Git) while triaging production incidents through AWS CloudWatch and Splunk Cloud telemetry.",
+        "Operate and troubleshoot cloud-integrated services on AWS (EC2, Lambda, S3, Step Functions) alongside event-streaming pipelines (Apache Kafka / AWS MSK, Apache Flink).",
+        "Optimize complex SQL / PL-SQL queries, apply production data patches, and tune server-side caching layers to lower query latency and sustain throughput."
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "name": "NimbusOps — Cloud-Native Microservice, AWS IaC & K8s Stack",
+      "url": "https://github.com/example/NimbusOps",
+      "stack": "Python, TypeScript, Terraform, Kubernetes, Docker, AWS",
+      "tags": ["aws", "terraform", "kubernetes", "docker", "fastapi", "python", "typescript", "devops", "cloud", "prometheus", "dynamodb", "ci/cd"],
+      "bullets": [
+        "Built a Python FastAPI service (boto3 DynamoDB adapter, Prometheus /metrics, JSON logs) and React / TypeScript UI in zero-root Docker containers fronted by Caddy.",
+        "Authored private-subnet Terraform AWS IaC (VPC + NAT, ECS Fargate, ALB, ECR, DynamoDB) and hardened Kubernetes (Kustomize + HPA) manifests with live Docker Compose E2E CI."
+      ]
+    },
+    {
+      "name": "JobPulse — Containerized Tech Job Aggregator & NLP Pipeline",
+      "url": "https://github.com/example/JobPulse",
+      "stack": "Python, Docker, GitHub Actions, scikit-learn, Linux",
+      "tags": ["python", "docker", "github actions", "nlp", "scikit-learn", "automation", "data", "backend", "linux"],
+      "bullets": [
+        "Engineered a 2,300+ line Python ingestion pipeline indexing global tech boards and direct ATS feeds with TF-IDF cosine-similarity ranking (scikit-learn), mocked unit tests, and Docker CI verification."
+      ]
+    },
+    {
+      "name": "AtlasLens — Offline-First Relocation & Cost-of-Living Engine",
+      "url": "https://github.com/example/AtlasLens",
+      "stack": "TypeScript, React 19, Zustand, Supabase, Maestro E2E",
+      "tags": ["typescript", "react", "react native", "supabase", "postgresql", "zustand", "e2e", "frontend", "fullstack"],
+      "bullets": [
+        "Built a typed web and mobile application with React 19, TypeScript, Expo Router, and Zustand featuring offline-first state hydration, Supabase (PostgreSQL) cloud sync, and 5 Maestro E2E suites."
+      ]
+    }
+  ],
+  "credentials_and_community": {
+    "spoken_languages": "English (Fluent — Daily International Client Communication)  •  Japanese (Actively Learning — JLPT N5 in Dec 2026; targeting N4/N3 in Jul 2027)",
+    "certifications": "Kubernetes for DevOps — KodeKloud  •  Introduction to Network Automation — Cisco",
+    "hackathons": "Speed Programming Olympiad  •  48-Hour Rapid Prototyping Hackathon  •  5th Place Overall — 48-Hour Simulation Jam"
+  }
+}

@@ -19,6 +19,9 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from jobspy import scrape_jobs
 
+import copilot_sources
+import copilot_tailor
+
 # Ensure UTF-8 output encoding and real-time line buffering on Windows consoles
 try:
     if sys.stdout.encoding != 'utf-8':
@@ -139,12 +142,44 @@ DEFAULT_CONFIG = {
             "url": "https://remoteok.com/api"
         },
         {
+            "name": "Greenhouse Direct Worldwide & Japan Boards",
+            "type": "ats_greenhouse",
+            "enabled": True,
+            "boards": ["gitlab", "canonical", "automattic", "grafanalabs", "tailscale", "wikimedia", "wovenbytoyota", "smartnews"]
+        },
+        {
+            "name": "Lever Direct Worldwide & Japan Boards",
+            "type": "ats_lever",
+            "enabled": True,
+            "companies": ["supabase", "posthog", "mercari", "paypay"]
+        },
+        {
+            "name": "Himalayas Worldwide Remote API",
+            "type": "api_himalayas",
+            "enabled": True,
+            "url": "https://himalayas.app/jobs/api?limit=50"
+        },
+        {
+            "name": "Jobicy Worldwide Engineering API",
+            "type": "api_jobicy",
+            "enabled": True,
+            "url": "https://jobicy.com/api/v2/remote-jobs?count=50&industry=engineering"
+        },
+        {
             "name": "Custom Career Sites / Company URLs",
             "type": "generic_url",
             "enabled": False,
             "urls": []
         }
     ],
+    "copilot": {
+        "enable_packet_generation": True,
+        "top_packets_to_generate": 10,
+        "enable_pdf_export": True,
+        "enable_llm_polish": True,
+        "packets_output_dir": "applications",
+        "candidate_profile_json": None
+    },
     "browser_automation": {
         "enable_auto_apply": True,
         "auto_apply_limit": 5,
@@ -719,6 +754,10 @@ def determine_remote_scope(row, allowed_scopes, disallowed_keywords):
     req_loc = str(row.get('candidate_required_location', '')).lower()
     desc = str(row.get('description', '')).lower()
     meta = f"{loc} {req_loc}".strip()
+
+    geo_check = copilot_sources.classify_global_accessibility(title, loc, req_loc, desc)
+    if geo_check["eligibility"] == "Restricted":
+        return geo_check["remote_scope"]
     # Check for remote markers in flags, metadata, title, and description
     desc_remote_match = bool(re.search(r'\b(remote|work from home|wfh|fully remote|100% remote)\b', desc[:1500]))
     desc_onsite_match = bool(re.search(r'\b(on-site only|in-office only|must work from office|not remote|in-person only|relocation required)\b', desc[:1000]))
@@ -1518,6 +1557,14 @@ def auto_fill_form_fields(container, info):
                 filled_items.append("GitHub URL")
         except Exception: pass
 
+    if info.get("portfolio"):
+        try:
+            pf_inputs = container.locator("input[name*='portfolio' i], input[name*='website' i], input[id*='website' i], input[id*='portfolio' i], input[placeholder*='portfolio' i], input[placeholder*='website' i]")
+            if pf_inputs.count() > 0 and pf_inputs.first.is_visible() and not pf_inputs.first.input_value():
+                pf_inputs.first.fill(info["portfolio"])
+                filled_items.append("Portfolio URL")
+        except Exception: pass
+
     # 6. Gender & Date of Birth & CNIC
     try:
         gender_select = container.locator("select[name*='gender' i], select[id*='gender' i]")
@@ -1542,15 +1589,32 @@ def auto_fill_form_fields(container, info):
                 filled_items.append("CNIC")
         except Exception: pass
 
-    # 7. Resume / CV File Upload
+    # 7. Tailored Resume / CV & Cover Letter Upload + Cover Note Textarea
     try:
         resume_path = info.get("resume_path")
-        if resume_path and os.path.exists(resume_path):
-            file_inputs = container.locator("input[type='file']")
-            if file_inputs.count() > 0:
-                file_inputs.first.set_input_files(resume_path)
-                filled_items.append("CV File Upload")
+        cover_path = info.get("cover_letter_path")
+        file_inputs = container.locator("input[type='file']")
+        f_count = file_inputs.count()
+        if resume_path and os.path.exists(resume_path) and f_count > 0:
+            file_inputs.first.set_input_files(resume_path)
+            filled_items.append("Tailored CV Upload")
+        if cover_path and os.path.exists(cover_path):
+            cl_specific = container.locator("input[type='file'][name*='cover' i], input[type='file'][id*='cover' i]")
+            if cl_specific.count() > 0:
+                cl_specific.first.set_input_files(cover_path)
+                filled_items.append("Tailored Cover Letter Upload")
+            elif f_count >= 2:
+                file_inputs.nth(1).set_input_files(cover_path)
+                filled_items.append("Tailored Cover Letter Upload")
     except Exception: pass
+
+    if info.get("cover_letter_note"):
+        try:
+            cl_textareas = container.locator("textarea[name*='cover' i], textarea[id*='cover' i], textarea[placeholder*='cover letter' i], textarea[name*='comments' i]")
+            if cl_textareas.count() > 0 and cl_textareas.first.is_visible() and not cl_textareas.first.input_value():
+                cl_textareas.first.fill(info["cover_letter_note"])
+                filled_items.append("Cover Letter Note")
+        except Exception: pass
 
     # 8. Agreement / Consent Checkboxes
     try:
@@ -1961,7 +2025,7 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
     user_data_dir = browser_config.get("playwright_user_data_dir", "./playwright_profile")
     headless = browser_config.get("headless", False)
     apply_limit = browser_config.get("auto_apply_limit", 10)
-    pause_before_submit = browser_config.get("pause_before_submit", False)
+    pause_before_submit = browser_config.get("pause_before_submit", True)
 
     print("\n" + "="*65)
     print("🚦 PRE-FLIGHT VERIFICATION CHECK")
@@ -2000,8 +2064,27 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
             title = row.get('title', 'Unknown Title')
             company = row.get('company', 'Unknown Company')
 
+            row_info = dict(info)
+            tailored_cv = str(row.get('tailored_cv_path') or '').strip()
+            tailored_cl = str(row.get('tailored_cover_letter_path') or '').strip()
+            tailored_note = str(row.get('tailored_cover_note') or '').strip()
+            outreach_kit = str(row.get('outreach_kit_path') or '').strip()
+
+            if tailored_cv and tailored_cv.lower() != 'nan' and os.path.exists(tailored_cv):
+                row_info['resume_path'] = tailored_cv
+            if tailored_cl and tailored_cl.lower() != 'nan' and os.path.exists(tailored_cl):
+                row_info['cover_letter_path'] = tailored_cl
+            if tailored_note and tailored_note.lower() != 'nan':
+                row_info['cover_letter_note'] = tailored_note
+
             print(f"\n[{applied_count + 1}/{apply_limit}] Opening: {title} at {company}")
             print(f"🔗 URL: {target_url}")
+            if row_info.get('resume_path'):
+                print(f"📄 Staging CV: {row_info['resume_path']}")
+            if row_info.get('cover_letter_path'):
+                print(f"✉️  Staging Cover Letter: {row_info['cover_letter_path']}")
+            if outreach_kit and outreach_kit.lower() != 'nan' and os.path.exists(outreach_kit):
+                print(f"🤝 Referral & Outreach Kit: {outreach_kit}")
 
             try:
                 page.goto(target_url, timeout=35000)
@@ -2014,11 +2097,11 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
 
                 # Route to dedicated platform handler
                 if "linkedin.com" in page.url:
-                    handle_linkedin_job(page, context, info, pause_before_submit=pause_before_submit)
+                    handle_linkedin_job(page, context, row_info, pause_before_submit=pause_before_submit)
                 elif "indeed.com" in page.url:
-                    handle_indeed_job(page, context, info, pause_before_submit=pause_before_submit)
+                    handle_indeed_job(page, context, row_info, pause_before_submit=pause_before_submit)
                 else:
-                    handle_external_ats_apply(page, info, pause_before_submit=pause_before_submit)
+                    handle_external_ats_apply(page, row_info, pause_before_submit=pause_before_submit)
 
                 applied_count += 1
                 time.sleep(1.5)
@@ -2127,10 +2210,13 @@ def run_login_setup(browser_config):
 # =====================================================================
 
 def main():
-    parser = argparse.ArgumentParser(description="Automated Job Finder & Assistant")
-    parser.add_argument("--config", help="Path to custom config file (default: job_finder.config)")
+    parser = argparse.ArgumentParser(description="JobPulse Career Copilot — Discovery, Tailoring & Playwright Stager")
+    parser.add_argument("--config", help="Path to custom config file (default: job_pulse.config)")
     parser.add_argument("--login", action="store_true", help="Launch browser to log into LinkedIn/Indeed and save session cookies")
     parser.add_argument("--scrape-only", action="store_true", help="Run scrapers without launching auto-apply")
+    parser.add_argument("--copilot", action="store_true", help="Run Career Copilot discovery + generate tailored 1-page CV/CL PDFs & Referral Kits")
+    parser.add_argument("--tailor-top", type=int, default=None, help="Generate tailored CV/Cover Letter/Outreach packets for top N matched jobs")
+    parser.add_argument("--no-llm", action="store_true", help="Force 100% offline deterministic tailoring even if API keys are set")
     parser.add_argument("--apply-only", action="store_true", help="Run auto-apply on existing Matched_Jobs_Queue.csv")
     parser.add_argument("--auto-submit", action="store_true", help="Force automatic submission without pausing at review screen")
     parser.add_argument("--review-first", action="store_true", help="Pause at final review step for 1-click confirmation before submitting")
@@ -2209,6 +2295,37 @@ def main():
         elif stype == "api_remoteok":
             df_rok = scrape_remoteok_api(surl)
             if not df_rok.empty: all_frames.append(df_rok)
+        elif stype == "ats_greenhouse":
+            print("--> Polling Direct Greenhouse Public ATS Boards...")
+            df_gh = copilot_sources.scrape_greenhouse_boards(
+                boards=source.get("boards"),
+                max_age_hours=max_age_hours,
+                role_keywords=search_terms,
+            )
+            if not df_gh.empty:
+                print(f"    ✓ Greenhouse Direct: Retrieved {len(df_gh)} eligible postings.")
+                all_frames.append(df_gh)
+        elif stype == "ats_lever":
+            print("--> Polling Direct Lever Public ATS Boards...")
+            df_lv = copilot_sources.scrape_lever_boards(
+                companies=source.get("companies"),
+                max_age_hours=max_age_hours,
+            )
+            if not df_lv.empty:
+                print(f"    ✓ Lever Direct: Retrieved {len(df_lv)} eligible postings.")
+                all_frames.append(df_lv)
+        elif stype == "api_himalayas":
+            print("--> Polling Himalayas Worldwide Remote API...")
+            df_him = copilot_sources.scrape_himalayas_api(surl or "https://himalayas.app/jobs/api?limit=50")
+            if not df_him.empty:
+                print(f"    ✓ Himalayas: Retrieved {len(df_him)} worldwide/eligible postings.")
+                all_frames.append(df_him)
+        elif stype == "api_jobicy":
+            print("--> Polling Jobicy Worldwide Engineering API...")
+            df_jcy = copilot_sources.scrape_jobicy_api(surl or "https://jobicy.com/api/v2/remote-jobs?count=50&industry=engineering")
+            if not df_jcy.empty:
+                print(f"    ✓ Jobicy: Retrieved {len(df_jcy)} worldwide/eligible postings.")
+                all_frames.append(df_jcy)
         elif stype == "generic_url":
             for custom_url in source.get("urls", []):
                 df_custom = scrape_generic_site_jsonld(custom_url)
@@ -2343,9 +2460,35 @@ def main():
     ranked_queue = matched_df.sort_values(by="Match_%", ascending=False)
     queue_cols = [
         'site', 'title', 'company', 'location', 'job_type', 'remote_scope', 'visa_status', 'required_jlpt',
-        'required_experience', 'Match_%', 'Matched_Skills', 'direct_apply_url', 'job_url'
+        'required_experience', 'Match_%', 'Matched_Skills', 'direct_apply_url', 'job_url', 'description'
     ]
     final_results = ranked_queue[queue_cols] if not ranked_queue.empty else pd.DataFrame(columns=queue_cols)
+
+    # 8.5 Career Copilot Application Packet Engine (Tailored 1-Page CV + Cover Letter + Zero-Ban Referral Kit)
+    copilot_cfg = cfg.get("copilot", {})
+    should_tailor = bool(args.copilot or args.tailor_top is not None or copilot_cfg.get("enable_packet_generation", False))
+    if should_tailor and not final_results.empty:
+        top_n = args.tailor_top if args.tailor_top is not None else int(copilot_cfg.get("top_packets_to_generate", 10))
+        out_dir = copilot_cfg.get("packets_output_dir", "applications")
+        enable_pdf = bool(copilot_cfg.get("enable_pdf_export", True))
+        enable_llm = bool(copilot_cfg.get("enable_llm_polish", True)) and not args.no_llm
+        try:
+            cand_profile = copilot_tailor.load_candidate_profile(copilot_cfg.get("candidate_profile_json"))
+            print(f"\n[Copilot] Generating tailored 1-page CVs, Cover Letters & Referral Kits for top {min(top_n, len(final_results))} matches...")
+            final_results = copilot_tailor.generate_application_packets(
+                final_results,
+                profile=cand_profile,
+                output_root=out_dir,
+                top_n=top_n,
+                enable_pdf=enable_pdf,
+                enable_llm=enable_llm,
+            )
+            print(f"✓ Tailored application packets saved under: {os.path.abspath(out_dir)}")
+        except Exception as e:
+            print(f"⚠️ Copilot packet generation warning: {e}")
+
+    if 'description' in final_results.columns:
+        final_results = final_results.drop(columns=['description'])
 
     queue_out_file = cfg.get("output_files", {}).get("matched_queue_file", "Matched_Jobs_Queue.csv")
     saved_queue_file = safe_save_csv(final_results, queue_out_file, label="PRIORITY queue")
