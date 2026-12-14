@@ -296,7 +296,27 @@ def analyze_job_alignment(profile: Dict[str, Any], job_row: Dict[str, Any]) -> D
     scored_projects.sort(key=lambda t: (t[0], t[1]))
     ordered_projects = [item[2] for item in scored_projects]
 
-    top_keywords = [t.upper() if t in ("aws", "sql", "ci/cd", "iac", "sre", "api", "e2e") else t.title() for t in matched_tags[:6]]
+    pretty_map = {
+        "aws": "AWS",
+        "sql": "SQL",
+        "pl/sql": "PL/SQL",
+        "ci/cd": "CI/CD",
+        "iac": "IaC",
+        "sre": "SRE",
+        "api": "REST APIs",
+        "e2e": "E2E",
+        "devops": "DevOps",
+        "typescript": "TypeScript",
+        "javascript": "JavaScript",
+        "postgresql": "PostgreSQL",
+        "postgres": "PostgreSQL",
+        "fastapi": "FastAPI",
+        "dynamodb": "DynamoDB",
+        "mongodb": "MongoDB",
+        "github actions": "GitHub Actions",
+        "k8s": "Kubernetes",
+    }
+    top_keywords = [pretty_map.get(t.lower(), t.title()) for t in matched_tags[:6]]
     if not top_keywords:
         top_keywords = ["Python", "TypeScript", "AWS", "Docker", "Terraform", "CI/CD"]
 
@@ -509,11 +529,14 @@ def build_tailored_cover_letter(
 
     exp_list = profile.get("experience", [])
     lead_company = exp_list[0]["company"] if exp_list else "my current team"
+    lead_bullet = lead_proj["bullets"][0].rstrip(".") if lead_proj.get("bullets") else "an automated cloud reference stack"
+    if lead_bullet:
+        lead_bullet = lead_bullet[0].lower() + lead_bullet[1:]
     p2 = (
         f"In my current remote role at {lead_company}, I work with international enterprise clients managing multi-stage "
         f"Linux CI/CD releases (7 to 8 weekly Integration and Production deployments via Jenkins and Git), troubleshooting "
         f"distributed AWS workloads, and resolving latency bottlenecks through CloudWatch, Splunk Cloud, and SQL/caching optimizations. "
-        f"Outside client work, I built {lead_proj_short} ({lead_proj['bullets'][0].rstrip('.')}) backed by automated CI/CD verification."
+        f"Outside client work, I built {lead_proj_short} ({lead_bullet}) backed by automated CI/CD verification."
     )
 
     if alignment["track"] == "japan_sponsored":
@@ -584,7 +607,8 @@ def build_tailored_cover_letter(
 
     out.append(_para(_run("Sincerely,", sz=20, color="1E293B"), before=40, after=130, line=240))
     out.append(_para(_run(identity["name"], sz=22, bold=True, color="0F172A"), before=0, after=16, line=240))
-    out.append(_para(_run(alignment["headline"].title(), sz=18, color="475569"), before=0, after=0, line=240))
+    pretty_role_signoff = alignment["headline"].title().replace("Devops", "DevOps").replace("Full-Stack", "Full-Stack")
+    out.append(_para(_run(pretty_role_signoff, sz=18, color="475569"), before=0, after=0, line=240))
     out.append(
         '<w:sectPr><w:pgSz w:w="12240" w:h="15840" w:orient="portrait"/>'
         '<w:pgMar w:top="740" w:right="940" w:bottom="740" w:left="940" w:header="500" w:footer="500" w:gutter="0"/></w:sectPr>'
