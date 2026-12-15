@@ -63,7 +63,8 @@ DEFAULT_LEVER_BOARDS: Dict[str, Dict[str, str]] = {
 
 # Explicit patterns indicating a "Remote" listing is geo-locked and NOT open worldwide
 FAKE_REMOTE_PATTERNS: List[Tuple[str, str]] = [
-    (r"\b(us only|u\.s\. only|united states only|usa only)\b", "US Only"),
+    (r"\b(us only|u\.s\. only|united states only|usa only|canada only|uk only)\b", "US/CA/UK Only"),
+    (r"\bremote\s*[\(\-–—]\s*(us|usa|u\.s\.|united states|canada|uk|united kingdom|eu|europe|germany|france|australia|brazil|latam|north america|americas|emea)\b", "Region-Locked Remote"),
     (r"\bmust (reside|be located|live|be based) in (the )?(us|u\.s\.|united states|canada|uk|united kingdom)\b", "US/UK/CA Residency Required"),
     (r"\b(w-2 only|w2 only|no corp-to-corp|no c2c|us work authorization required)\b", "US W-2 / Work Auth Only"),
     (r"\b(us citizen(s)? only|active (secret|top secret|ts/sci) clearance)\b", "US Citizenship / Clearance"),

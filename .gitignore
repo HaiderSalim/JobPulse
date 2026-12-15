@@ -10,3 +10,5 @@ job_pulse.config
 playwright_profile/
 output/
 applications/
+applied_history.json
+applied_answers_cache.json

@@ -184,6 +184,57 @@ class TestJobPulseCore(unittest.TestCase):
             cl_text = "\n".join(p.text for p in cl_doc.paragraphs)
             self.assertIn("Stripe", cl_text)
 
+    def test_application_tracker_deduplicates_and_writes_csv(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hist = os.path.join(tmpdir, "history.json")
+            csv_p = os.path.join(tmpdir, "tracker.csv")
+            tracker = copilot_stager.ApplicationTracker(history_path=hist, csv_path=csv_p)
+            self.assertIsNone(tracker.is_already_applied("https://boards.greenhouse.io/acme/jobs/123", "Acme", "DevOps Engineer"))
+            tracker.record(
+                "https://boards.greenhouse.io/acme/jobs/123?utm_source=test",
+                "Acme",
+                "DevOps Engineer",
+                "APPLIED",
+                notes="Confirmed",
+            )
+            # Re-instantiate from disk and verify deduplication by URL (ignoring query params) AND by company+title
+            tracker2 = copilot_stager.ApplicationTracker(history_path=hist, csv_path=csv_p)
+            self.assertIsNotNone(tracker2.is_already_applied("https://boards.greenhouse.io/acme/jobs/123"))
+            self.assertIsNotNone(tracker2.is_already_applied("https://other-url.example/apply", "Acme", "DevOps Engineer"))
+            self.assertTrue(os.path.exists(csv_p))
+            df = pd.read_csv(csv_p)
+            self.assertEqual(len(df), 1)
+            self.assertEqual(df.iloc[0]["status"], "APPLIED")
+
+    def test_expanded_field_mapper_covers_eeo_salary_skills_and_cache(self):
+        profile = copilot_tailor.load_candidate_profile(
+            os.path.join(os.path.dirname(__file__), "candidate_profile.example.json")
+        )
+        info = {"full_name": "Haider Salim", "email": "haider@example.com", "years_of_experience": 1.5}
+        job_row = {"site": "JapanDev", "company": "Acme", "title": "Cloud Engineer", "location": "Tokyo, Japan"}
+        cache = {"favorite editor": "VS Code"}
+
+        self.assertEqual(
+            copilot_stager.match_field_value("Gender (Voluntary)", "select", info, profile, job_row),
+            "Decline to self-identify",
+        )
+        self.assertEqual(
+            copilot_stager.match_field_value("Have you previously worked at Acme?", "radio", info, profile, job_row),
+            "No",
+        )
+        self.assertEqual(
+            copilot_stager.match_field_value("Do you have experience with AWS?", "radio", info, profile, job_row),
+            "Yes",
+        )
+        self.assertEqual(
+            copilot_stager.match_field_value("Expected Salary (JPY)", "number", info, profile, job_row),
+            "5500000",
+        )
+        self.assertEqual(
+            copilot_stager.match_field_value("Favorite Editor", "text", info, profile, job_row, answer_cache=cache),
+            "VS Code",
+        )
+
     def test_fake_remote_vs_true_worldwide_eor_classifier(self):
         us_locked = copilot_sources.classify_global_accessibility(
             "Remote DevOps Engineer",
@@ -193,6 +244,14 @@ class TestJobPulseCore(unittest.TestCase):
         )
         self.assertEqual(us_locked["eligibility"], "Restricted")
         self.assertIn("Restricted", us_locked["remote_scope"])
+
+        ca_locked = copilot_sources.classify_global_accessibility(
+            "Security Software Engineer",
+            "Remote (Canada)",
+            "Remote (Canada)",
+            "Join our Canadian engineering team.",
+        )
+        self.assertEqual(ca_locked["eligibility"], "Restricted")
 
         true_worldwide = copilot_sources.classify_global_accessibility(
             "Platform Engineer",

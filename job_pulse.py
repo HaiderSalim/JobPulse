@@ -22,6 +22,7 @@ import random
 import argparse
 from collections import Counter
 from datetime import datetime
+from typing import Dict, List
 import requests
 import pandas as pd
 from bs4 import BeautifulSoup
@@ -1492,56 +1493,38 @@ def safe_save_csv(dataframe, file_path, label="archive", encoding='utf-8-sig'):
 # 🤖 6. STEALTH PLAYWRIGHT & INTERACTIVE SECURITY/LOGIN HANDLER
 # =====================================================================
 
-def check_and_handle_security_checkpoints(page):
-    """Detects LinkedIn authwalls, Cloudflare Turnstile ('Just a moment...'), and CAPTCHAs.
-    Pauses execution for manual completion, saving session cookies in the persistent profile."""
-    current_url = page.url.lower()
-    page_title = page.title().lower()
+def check_and_handle_security_checkpoints(page, autonomous=False):
+    """Detects LinkedIn authwalls, Cloudflare Turnstile ('Just a moment...'), and visible CAPTCHAs.
+    Ignores invisible reCAPTCHA v3 badges. In autonomous mode, never blocks on input()."""
+    challenge = copilot_stager.detect_blocking_challenge(page)
+    if not challenge:
+        return None
 
-    # 1. Check for LinkedIn login or authwall
-    is_linkedin_auth = any(k in current_url for k in [
-        "linkedin.com/login", "linkedin.com/authwall", "linkedin.com/checkpoint", "checkpoint/challenge"
-    ]) or "sign in | linkedin" in page_title
+    if challenge == "JOB_CLOSED":
+        return "JOB_CLOSED"
 
-    # 2. Check for Cloudflare Turnstile / Challenge / Security Verification
-    body_text = ""
+    if autonomous:
+        if challenge == "CAPTCHA":
+            time.sleep(4.0)
+            challenge = copilot_stager.detect_blocking_challenge(page)
+        return challenge
+
+    print("\n" + "═"*72)
+    print(f"🛡️  SECURITY VERIFICATION / {challenge} DETECTED ON BROWSER")
+    print("═"*72)
+    print(f"• Current URL : {page.url}")
+    print("\n💡 ACTION REQUIRED:")
+    print("  1. Switch to the open browser window.")
+    print("  2. Complete the login, CAPTCHA, or verification check manually.")
+    print("  📌 All login cookies and Cloudflare clearance are preserved in your persistent profile!")
+    print("═"*72)
+    input(">> Press [ENTER] in this terminal once you have completed the verification in the browser: ")
     try:
-        if page.locator("body").count() > 0:
-            body_text = page.locator("body").inner_text().lower()
-    except Exception: pass
-
-    is_cloudflare = any(k in current_url for k in ["cf_chl", "turnstile"]) or \
-                    any(k in page_title for k in ["just a moment", "attention required", "security verification"]) or \
-                    any(k in body_text for k in ["performing security verification", "verifies you are not a bot", "security by cloudflare", "cf-turnstile"]) or \
-                    page.locator("iframe[src*='challenges.cloudflare.com']").count() > 0 or \
-                    page.locator("#challenge-running, #cf-please-wait").count() > 0
-
-    # 3. Check for generic reCAPTCHA / hCaptcha
-    is_captcha = page.locator("iframe[src*='recaptcha'], iframe[src*='hcaptcha'], .g-recaptcha").count() > 0
-
-    if is_linkedin_auth or is_cloudflare or is_captcha:
-        print("\n" + "═"*72)
-        print("🛡️  SECURITY VERIFICATION / LOGIN DETECTED ON BROWSER")
-        print("═"*72)
-        if is_linkedin_auth:
-            print("👉 LinkedIn login or security verification screen detected.")
-        elif is_cloudflare:
-            print("👉 Cloudflare firewall challenge ('Just a moment...') detected.")
-        elif is_captcha:
-            print("👉 CAPTCHA puzzle detected.")
-
-        print(f"• Current URL : {page.url}")
-        print("\n💡 ACTION REQUIRED:")
-        print("  1. Switch to the open browser window.")
-        print("  2. Complete the login, CAPTCHA, or verification check manually.")
-        print("  📌 All login cookies and Cloudflare clearance are preserved in your persistent profile!")
-        print("═"*72)
-        input(">> Press [ENTER] in this terminal once you have completed the verification in the browser: ")
-        try:
-            page.wait_for_load_state("domcontentloaded", timeout=10000)
-        except Exception:
-            pass
-        print("✓ Resuming automated flow...\n")
+        page.wait_for_load_state("domcontentloaded", timeout=10000)
+    except Exception:
+        pass
+    print("✓ Resuming automated flow...\n")
+    return None
 
 def auto_fill_form_fields(container, info):
     """Auto-fills all standard applicant contact and personal fields inside any page, modal, or frame."""
@@ -1884,6 +1867,9 @@ def handle_linkedin_easy_apply_modal(page, info, pause_before_submit=False):
             # Check if there are unfulfilled required field errors (e.g. custom CNIC or employer specific question)
             errors = modal.locator("span[class*='artdeco-inline-feedback'], p:has-text('This field is required'), [aria-invalid='true']")
             if errors.count() > 0 and any(e.is_visible() for e in errors.all()):
+                if not pause_before_submit:
+                    print("    ⏭️  Unmapped LinkedIn screening field — skipping cleanly in autonomous mode.")
+                    return False
                 print("    ⚠️ Notice: Employer requires a custom screening field (e.g. CNIC or specific question).")
                 print("       Please complete the highlighted field in the browser.")
                 input("       👉 Press [ENTER] once you have completed the field to continue: ")
@@ -2068,26 +2054,29 @@ def handle_external_ats_apply(page, info, pause_before_submit=False):
             time.sleep(2)
         return True
 
+    if not pause_before_submit:
+        print("    ⏭️  No standard Submit button on external page — skipping cleanly in autonomous mode.")
+        return False
     print("    ⏳ Complete any remaining custom questions in the browser.")
     input("    👉 Press [ENTER] in this terminal when finished to advance to next job...")
     return True
 
-def run_playwright_auto_apply(csv_path, info, browser_config):
-    """Executes end-to-end automated job application workflow with stealth browser."""
+def run_playwright_auto_apply(csv_path, info, browser_config, dry_run=False):
+    """Executes end-to-end smart autonomous (or assisted review) job application workflow with stealth browser."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         print("\n⚠️ Playwright is not installed! Run: pip install playwright && playwright install")
-        return
+        return {}
 
     if not os.path.exists(csv_path):
         print(f"\n⚠️ Queue file not found: {csv_path}")
-        return
+        return {}
 
     df = pd.read_csv(csv_path, keep_default_na=False)
     if df.empty:
         print("\n⚠️ Matched jobs queue is empty. No jobs to apply to.")
-        return
+        return {}
 
     try:
         cand_profile = copilot_tailor.load_candidate_profile()
@@ -2095,13 +2084,21 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
         cand_profile = None
 
     user_data_dir = browser_config.get("playwright_user_data_dir", "./playwright_profile")
-    headless = browser_config.get("headless", False)
-    apply_limit = browser_config.get("auto_apply_limit", 10)
-    pause_before_submit = browser_config.get("pause_before_submit", True)
+    headless = bool(browser_config.get("headless", False))
+    apply_limit = int(browser_config.get("auto_apply_limit", 10))
+    pause_before_submit = bool(browser_config.get("pause_before_submit", False))
+    autonomous = not pause_before_submit
+    tracker = copilot_stager.ApplicationTracker()
 
-    print("\n" + "="*65)
-    print("🚦 PRE-FLIGHT VERIFICATION CHECK")
-    print("="*65)
+    mode_label = (
+        "DRY-RUN (Full Fill & Verify, No Final Click)"
+        if dry_run
+        else ("Smart Autonomous Autopilot (Zero Babysitting)" if autonomous else "Assisted Review (Pause Before Submit)")
+    )
+
+    print("\n" + "="*68)
+    print("🚦 JOBPULSE SMART AUTO-APPLIER PRE-FLIGHT")
+    print("="*68)
     print(f"  • Full Name   : {info['full_name']}")
     print(f"  • Email       : {info['email'] or '[Missing]'}")
     print(f"  • Phone       : {info['phone'] or '[Missing]'}")
@@ -2109,14 +2106,31 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
     print(f"  • LinkedIn    : {info['linkedin'] or '[Missing]'}")
     print(f"  • GitHub      : {info['github'] or '[Missing]'}")
     print(f"  • Resume Path : {info['resume_path']}")
-    print(f"  • Mode        : {'100% Hands-Free Auto-Submit' if not pause_before_submit else 'Assisted (Pause at Final Review)'}")
-    print(f"  • Profile Dir : {os.path.abspath(user_data_dir)}")
-    print("="*65)
+    print(f"  • Mode        : {mode_label}")
+    print(f"  • Batch Limit : {apply_limit} jobs (Headless: {headless})")
+    print(f"  • Tracker CSV : {os.path.abspath(tracker.csv_path)}")
+    print("="*68)
 
-    confirmation = input("Are these details correct? Launch auto-apply browser? (y/n): ").strip().lower()
-    if confirmation != 'y':
-        print("❌ Canceled by user.")
-        return
+    if pause_before_submit and not dry_run:
+        confirmation = input("Are these details correct? Launch assisted browser? (y/n): ").strip().lower()
+        if confirmation != 'y':
+            print("❌ Canceled by user.")
+            return {}
+    else:
+        print("🚀 Autonomous mode active — launching immediately (zero babysitting)...")
+
+    summary: Dict[str, List[Dict[str, str]]] = {
+        "APPLIED": [],
+        "DRY_RUN_READY": [],
+        "SUBMITTED_UNVERIFIED": [],
+        "SKIPPED_DUPLICATE": [],
+        "JOB_CLOSED": [],
+        "NEEDS_CAPTCHA": [],
+        "NEEDS_LOGIN": [],
+        "NEEDS_MANUAL": [],
+        "SKIPPED": [],
+        "ERROR": [],
+    }
 
     with sync_playwright() as p:
         try:
@@ -2125,17 +2139,31 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
             if "ProcessSingleton" in str(e) or "Lock file" in str(e):
                 print("\n⚠️ Profile directory is locked! Another browser instance is already open.")
                 print("   Please close all open Chrome/Edge windows and try again.")
-                return
+                return summary
             raise e
 
         page = context.pages[0] if context.pages else context.new_page()
-        applied_count = 0
+        processed = 0
 
-        for idx, row in df.head(apply_limit).iterrows():
-            target_url = str(row.get('direct_apply_url') or row.get('job_url'))
-            title = row.get('title', 'Unknown Title')
-            company = row.get('company', 'Unknown Company')
+        for _, row in df.iterrows():
+            if processed >= apply_limit:
+                break
 
+            target_url = str(row.get('direct_apply_url') or row.get('job_url') or '').strip()
+            title = str(row.get('title') or 'Unknown Title')
+            company = str(row.get('company') or 'Unknown Company')
+
+            if not target_url or target_url.lower() == 'nan':
+                continue
+
+            # Deduplication check (never double-apply!)
+            prev = tracker.is_already_applied(target_url, company=company, title=title)
+            if prev and not dry_run:
+                print(f"\n⏭️  Already applied to {title} at {company} on {prev.get('timestamp')} — skipping.")
+                summary["SKIPPED_DUPLICATE"].append({"company": company, "title": title, "url": target_url})
+                continue
+
+            processed += 1
             row_info = dict(info)
             tailored_cv = str(row.get('tailored_cv_path') or '').strip()
             tailored_cl = str(row.get('tailored_cover_letter_path') or '').strip()
@@ -2149,7 +2177,7 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
             if tailored_note and tailored_note.lower() != 'nan':
                 row_info['cover_letter_note'] = tailored_note
 
-            print(f"\n[{applied_count + 1}/{apply_limit}] Opening: {title} at {company}")
+            print(f"\n[{processed}/{apply_limit}] Processing: {title} at {company}")
             print(f"🔗 URL: {target_url}")
             if row_info.get('resume_path'):
                 print(f"📄 Staging CV: {row_info['resume_path']}")
@@ -2159,39 +2187,99 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
                 print(f"🤝 Referral & Outreach Kit: {outreach_kit}")
 
             try:
+                # Close extra tabs from previous job so memory stays clean
+                while len(context.pages) > 1:
+                    try:
+                        context.pages[-1].close()
+                    except Exception:
+                        break
+                page = context.pages[0] if context.pages else context.new_page()
+
                 page.goto(target_url, timeout=35000)
                 try:
                     page.wait_for_load_state("domcontentloaded", timeout=12000)
-                except Exception: pass
+                except Exception:
+                    pass
 
-                # Check for Cloudflare / Security Checkpoints
-                check_and_handle_security_checkpoints(page)
+                # Security checkpoint (never hangs in autonomous mode!)
+                challenge = check_and_handle_security_checkpoints(page, autonomous=autonomous)
+                if challenge in ("CAPTCHA", "LOGIN_WALL", "JOB_CLOSED") and autonomous:
+                    status_key = "JOB_CLOSED" if challenge == "JOB_CLOSED" else ("NEEDS_CAPTCHA" if challenge == "CAPTCHA" else "NEEDS_LOGIN")
+                    shot = copilot_stager._capture_screenshot(page, "needs_attention", company, title) if challenge != "JOB_CLOSED" else ""
+                    print(f"    ⏭️  Autonomous skip ({status_key}): {shot or 'closed posting'}")
+                    if not dry_run:
+                        tracker.record(target_url, company, title, status_key, screenshot=shot, notes=f"Blocked by {challenge}")
+                    summary[status_key].append({"company": company, "title": title, "url": target_url, "screenshot": shot})
+                    continue
 
-                # Route to dedicated platform handler
+                # Route to platform handler
                 if "linkedin.com" in page.url:
-                    handle_linkedin_job(page, context, row_info, pause_before_submit=pause_before_submit)
+                    ok = handle_linkedin_job(page, context, row_info, pause_before_submit=pause_before_submit)
+                    res = {"status": "APPLIED" if ok else "NEEDS_MANUAL", "notes": "LinkedIn handler", "screenshot": ""}
                 elif "indeed.com" in page.url:
-                    handle_indeed_job(page, context, row_info, pause_before_submit=pause_before_submit)
+                    ok = handle_indeed_job(page, context, row_info, pause_before_submit=pause_before_submit)
+                    res = {"status": "APPLIED" if ok else "NEEDS_MANUAL", "notes": "Indeed handler", "screenshot": ""}
                 else:
-                    copilot_stager.stage_external_ats_application(
+                    res = copilot_stager.stage_external_ats_application(
                         page,
                         context,
                         row_info,
                         profile=cand_profile,
                         job_row=row.to_dict(),
                         pause_before_submit=pause_before_submit,
+                        dry_run=dry_run,
                     )
 
-                applied_count += 1
-                time.sleep(1.5)
+                st = res.get("status", "NEEDS_MANUAL")
+                if not dry_run:
+                    tracker.record(
+                        target_url,
+                        company,
+                        title,
+                        st,
+                        cv_path=res.get("resume_path") or row_info.get("resume_path", ""),
+                        cover_letter_path=res.get("cover_letter_path") or row_info.get("cover_letter_path", ""),
+                        screenshot=res.get("screenshot", ""),
+                        notes=res.get("notes", ""),
+                    )
+                summary.setdefault(st, []).append({
+                    "company": company,
+                    "title": title,
+                    "url": target_url,
+                    "screenshot": res.get("screenshot", ""),
+                    "notes": res.get("notes", ""),
+                })
+                time.sleep(1.0)
 
             except Exception as e:
                 print(f"    ⚠️ Error interacting with page: {e}")
-                print("    Skipping to next position...")
-                applied_count += 1
+                if not dry_run:
+                    tracker.record(target_url, company, title, "ERROR", notes=str(e)[:200])
+                summary["ERROR"].append({"company": company, "title": title, "url": target_url, "notes": str(e)[:120]})
 
-        print("\n✨ Auto-apply queue completed. Closing browser session.")
         context.close()
+
+    # Final Autopilot Summary Dashboard
+    print("\n" + "="*68)
+    print("📊 JOBPULSE AUTOPILOT SUMMARY")
+    print("="*68)
+    print(f"  ✅ Confirmed Applied        : {len(summary['APPLIED'])}")
+    if dry_run:
+        print(f"  🧪 Dry-Run Verified Ready   : {len(summary['DRY_RUN_READY'])}")
+    print(f"  📨 Submitted (Unverified)   : {len(summary['SUBMITTED_UNVERIFIED'])}")
+    print(f"  ⏭️  Skipped (Already Applied): {len(summary['SKIPPED_DUPLICATE'])}")
+    print(f"  🚫 Skipped (Job Closed)     : {len(summary['JOB_CLOSED'])}")
+    print(f"  🛡️  Needs CAPTCHA / Login    : {len(summary['NEEDS_CAPTCHA']) + len(summary['NEEDS_LOGIN'])}")
+    print(f"  📝 Needs Quick Manual Check : {len(summary['NEEDS_MANUAL'])}")
+    print(f"  ⚠️  Errors                   : {len(summary['ERROR'])}")
+    attention = summary["NEEDS_CAPTCHA"] + summary["NEEDS_LOGIN"] + summary["NEEDS_MANUAL"]
+    if attention:
+        print("\n  🔎 Quick Manual Follow-Up Queue:")
+        for item in attention[:10]:
+            print(f"     • {item['company']} — {item['title']} | {item['url']} ({item.get('notes', '')})")
+    print(f"\n  📁 Full tracker log saved to: {os.path.abspath(tracker.csv_path)}")
+    print("="*68)
+    return summary
 
 def get_installed_browser_channel():
     """Detects native Edge or Chrome on Windows to avoid 'Chrome for Testing' bot detection."""
@@ -2297,17 +2385,25 @@ def main():
     parser.add_argument("--tailor-top", type=int, default=None, help="Generate tailored CV/Cover Letter/Outreach packets for top N matched jobs")
     parser.add_argument("--no-llm", action="store_true", help="Force 100%% offline deterministic tailoring even if API keys are set")
     parser.add_argument("--apply-only", action="store_true", help="Run auto-apply on existing Matched_Jobs_Queue.csv")
+    parser.add_argument("--smart-apply", action="store_true", help="100%% hands-free autonomous auto-apply (zero babysitting, auto cover letter, auto-repair & tracker)")
     parser.add_argument("--auto-submit", action="store_true", help="Force automatic submission without pausing at review screen")
     parser.add_argument("--review-first", action="store_true", help="Pause at final review step for 1-click confirmation before submitting")
+    parser.add_argument("--dry-run", action="store_true", help="Fill & validate forms right up to Submit WITHOUT clicking Submit")
+    parser.add_argument("--headless", action="store_true", help="Run browser invisibly in the background")
+    parser.add_argument("--limit", type=int, default=None, help="Maximum number of jobs to process in this auto-apply batch")
     args = parser.parse_args()
 
     cfg = load_configuration(args.config)
 
     auto_apply_cfg = cfg.get("browser_automation", {})
-    if args.auto_submit:
+    if args.smart_apply or args.auto_submit:
         auto_apply_cfg["pause_before_submit"] = False
     elif args.review_first:
         auto_apply_cfg["pause_before_submit"] = True
+    if args.headless:
+        auto_apply_cfg["headless"] = True
+    if args.limit is not None:
+        auto_apply_cfg["auto_apply_limit"] = args.limit
 
     # 1. Login setup shortcut
     if args.login:
@@ -2326,10 +2422,10 @@ def main():
 
     applicant_info = extract_applicant_info(cv_text, detected_cv, profile_cfg)
 
-    # Apply-only mode
-    if args.apply_only:
+    # Apply-only / Smart-Apply mode
+    if args.apply_only or args.smart_apply:
         queue_file = cfg.get("output_files", {}).get("matched_queue_file", "Matched_Jobs_Queue.csv")
-        run_playwright_auto_apply(queue_file, applicant_info, auto_apply_cfg)
+        run_playwright_auto_apply(queue_file, applicant_info, auto_apply_cfg, dry_run=args.dry_run)
         return
 
     # 3. Analyze CV & Search Queries
@@ -2585,9 +2681,9 @@ def main():
     # 9. Launch Auto-Apply if enabled
     auto_apply_cfg = cfg.get("browser_automation", {})
     if auto_apply_cfg.get("enable_auto_apply", False) and not args.scrape_only:
-        run_playwright_auto_apply(saved_queue_file, applicant_info, auto_apply_cfg)
+        run_playwright_auto_apply(saved_queue_file, applicant_info, auto_apply_cfg, dry_run=args.dry_run)
     else:
-        print("\n💡 Tip: Run with `python job_pulse.py --apply-only` to launch the browser application queue anytime.")
+        print("\n💡 Tip: Run `python3 job_pulse.py --smart-apply` for 100% hands-free autopilot (or `--smart-apply --dry-run` to preview first).")
 
 if __name__ == "__main__":
     main()

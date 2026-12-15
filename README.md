@@ -72,7 +72,13 @@ python3 job_pulse.py --copilot --scrape-only --tailor-top 5
 # 3. Optional: export GEMINI_API_KEY for LLM-polished hooks, or pass --no-llm for 100% offline mode
 GEMINI_API_KEY="..." python3 job_pulse.py --copilot --scrape-only
 
-# 4. Launch Playwright human-in-the-loop form stager using your generated per-job packets
+# 4. Launch 100% hands-free Smart Auto-Applier (zero babysitting, on-the-spot cover letter, auto-repair & tracker)
+python3 job_pulse.py --smart-apply
+
+# Optional: preview/verify form fills without clicking Submit, or run invisibly in the background
+python3 job_pulse.py --smart-apply --dry-run --headless --limit 5
+
+# Optional: pause right before Submit for manual 1-click review
 python3 job_pulse.py --apply-only --review-first
 
 # 5. Run the deterministic offline unit test suite (host or Docker)
