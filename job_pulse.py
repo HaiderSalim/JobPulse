@@ -710,7 +710,9 @@ def analyze_cv_and_extract_keywords(cv_content, manual_terms=None, target_role=N
 # =====================================================================
 
 def extract_required_experience(title, description, strict_seniority_gate=True):
-    """Accurately parses required years of experience using seniority gates, contextual regex, and level badges."""
+    """Accurately parses minimum required years of experience using title seniority gates,
+    explicit level badges, and experience-contextual regex (never falsely triggered by
+    company descriptions like 'a leading company' or 'work with senior engineers')."""
     title_lower = str(title or '').lower()
     desc_lower = str(description or '').lower()
 
@@ -720,28 +722,34 @@ def extract_required_experience(title, description, strict_seniority_gate=True):
         desc_clean = desc_clean.replace(ch, ' ')
     desc_clean = re.sub(r'[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]', '-', desc_clean)
 
-    # 1. Seniority gatekeeper on title
-    is_senior_title = any(kw in title_lower for kw in [
-        'senior', 'sr.', 'lead', 'principal', 'architect', 'staff', 'director', 'manager', 'head of', 'vp'
-    ])
-    is_junior_title = any(kw in title_lower for kw in [
-        'junior', 'jr.', 'entry', 'associate', 'intern', 'internship', 'graduate'
-    ])
+    # 1. Strict word-boundary seniority gatekeeper on TITLE only
+    is_staff_title = bool(re.search(r'\b(staff|principal|distinguished|director|vp|head of|chief)\b', title_lower))
+    is_senior_title = bool(re.search(r'\b(senior|sr\.?|lead|architect|manager)\b', title_lower))
+    is_mid_title = bool(re.search(r'\b(intermediate|mid[\s-]*level)\b', title_lower))
+    is_intern_title = bool(re.search(r'\b(intern|internship)\b', title_lower))
+    is_junior_title = bool(re.search(r'\b(junior|jr\.?|entry[\s-]*level|new grad|graduate|associate)\b', title_lower))
 
-    # 2. Contextual regex specifically tied to required experience phrases
+    # 2. Explicit level-badge floors (Japan Dev 'Mid-level or above', TokyoDev 'Intermediate level' / 'Senior level')
+    badge_floor = 0.0
+    if re.search(r'\b(intermediate to senior|mid[\s-]*level to senior|senior or above|senior level|minimum experience\s*:?\s*senior)\b', desc_clean):
+        badge_floor = 4.5
+    elif re.search(r'\b(minimum experience\s*:?\s*mid[\s-]*level|mid[\s-]*level or above|intermediate level)\b', desc_clean):
+        badge_floor = 3.0
+
+    # Internships without an explicit senior/mid badge are always 0.5 yrs
+    if is_intern_title and badge_floor == 0.0:
+        return 0.5
+
+    # 3. Contextual regex strictly tied to required experience phrases (takes MIN of range like '1-3 years' -> 1.0)
     experience_patterns = [
-        # Match flexible "X+ years of [up to 4 modifier words] experience" (e.g. "3+ years of hands-on AI/ML engineering experience")
-        r'(\d+(?:\.\d+)?)\s*\+?\s*(?:to|-)?\s*(\d+(?:\.\d+)?)?\+?\s*years?(?:\s+of)?(?:\s+[a-zA-Z\/\-]+){0,4}\s+experience',
-        # Match "X+ years [modifiers] required/needed" (e.g. "5+ years experience required")
-        r'(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+of)?(?:\s+[a-zA-Z\/\-]+){0,3}\s+(?:experience\s+)?(?:required|needed|preferred)',
-        # Match "minimum / at least / required X+ years"
-        r'(?:minimum|at least|req(?:uired)?|must have|with|has)\s+(\d+(?:\.\d+)?)\s*\+?\s*(?:to|-)?\s*(\d+(?:\.\d+)?)?\+?\s*years?',
-        # Match "experience : X years"
+        # "1-3 years of hands-on Linux/AWS experience" or "3+ years of software engineering experience"
+        r'(\d+(?:\.\d+)?)\s*\+?\s*(?:to|-)?\s*(\d+(?:\.\d+)?)?\+?\s*years?(?:\s+of)?(?:\s+[a-zA-Z0-9\/\-]+){0,4}\s+experience',
+        # "3+ years experience required/needed"
+        r'(\d+(?:\.\d+)?)\s*\+?\s*years?(?:\s+of)?(?:\s+[a-zA-Z0-9\/\-]+){0,3}\s+(?:experience\s+)?(?:required|needed)',
+        # "minimum / at least 3+ years"
+        r'(?:minimum|at least|must have)\s+(?:of\s+)?(\d+(?:\.\d+)?)\s*\+?\s*(?:to|-)?\s*(\d+(?:\.\d+)?)?\+?\s*years?',
+        # "experience : 2-4 years"
         r'experience\s*:\s*(\d+(?:\.\d+)?)\s*(?:to|-)?\s*(\d+(?:\.\d+)?)?\+?\s*years?',
-        # Match "X+ years of experience"
-        r'(\d+(?:\.\d+)?)\+?\s*years?\s+(?:of\s+)?experience',
-        # Match "X to Y years"
-        r'(\d+(?:\.\d+)?)\s*(?:to|-)\s*(\d+(?:\.\d+)?)\s*years?'
     ]
 
     detected_values = []
@@ -750,41 +758,34 @@ def extract_required_experience(title, description, strict_seniority_gate=True):
             try:
                 v1 = float(m.group(1))
                 v2 = float(m.group(2)) if len(m.groups()) > 1 and m.group(2) else v1
-                eff = max(v1, v2)
+                # Minimum of stated range (e.g. '1-3 years' means 1+ year qualifies)
+                eff = min(v1, v2)
                 if 0.5 <= eff <= 15.0:
                     detected_values.append(eff)
             except Exception:
                 pass
 
-    # Enforce explicit level-badge floors (Japan Dev 'Mid-level or above', TokyoDev 'Intermediate level')
-    combined_text = (title_lower + " " + desc_clean).lower()
-    badge_floor = 0.0
-    if any(k in combined_text for k in ['intermediate to senior', 'mid-level to senior', 'senior or above', 'senior level']):
-        badge_floor = 4.5
-    elif any(k in combined_text for k in ['minimum experience mid-level', 'mid-level or above', 'mid level or above', 'intermediate level', 'mid-level', 'mid level']):
-        badge_floor = 3.0
+    title_floor = 0.0
+    if strict_seniority_gate:
+        if is_staff_title:
+            title_floor = 6.0
+        elif is_senior_title:
+            title_floor = 4.5
+        elif is_mid_title:
+            title_floor = 3.0
 
     if detected_values:
-        max_exp = max(detected_values)
-        if is_senior_title and strict_seniority_gate:
-            return max(4.5, max_exp, badge_floor)
-        return max(max_exp, badge_floor)
+        req_exp = max(detected_values)
+        return max(req_exp, badge_floor, title_floor)
 
-    # 3. Check for explicit seniority text badges in title or description if no numerical years found
-    if badge_floor > 0.0:
-        return badge_floor
-    if any(k in combined_text for k in ['lead', 'principal', 'staff', 'director', 'vp', 'head of']):
-        return 7.0 if strict_seniority_gate else 5.0
-    if any(k in combined_text for k in ['senior or above', 'senior level', 'senior', 'sr.', 'manager', 'architect']):
-        return 5.0
-    if any(k in combined_text for k in ['intermediate level', 'mid-level', 'mid level', 'intermediate']):
-        return 3.0
-    if any(k in combined_text for k in ['junior', 'jr.', 'entry', 'associate', 'new grad']):
+    if badge_floor > 0.0 or title_floor > 0.0:
+        return max(badge_floor, title_floor)
+
+    if is_junior_title:
         return 1.0
-    if any(k in combined_text for k in ['intern', 'internship', 'graduate']):
-        return 0.5
 
-    return 2.0
+    # General software/cloud role with no stated minimum years
+    return 1.5
 
 def determine_remote_scope(row, allowed_scopes, disallowed_keywords):
     """Categorizes the job's remote accessibility with strict region exclusion."""
@@ -2480,6 +2481,15 @@ def main():
             if not df_gh.empty:
                 print(f"    ✓ Greenhouse Direct: Retrieved {len(df_gh)} eligible postings.")
                 all_frames.append(df_gh)
+        elif stype == "ats_ashby":
+            print("--> Polling Direct Ashby Public ATS Boards...")
+            df_ash = copilot_sources.scrape_ashby_boards(
+                boards=source.get("boards"),
+                max_age_hours=max_age_hours,
+            )
+            if not df_ash.empty:
+                print(f"    ✓ Ashby Direct: Retrieved {len(df_ash)} eligible postings.")
+                all_frames.append(df_ash)
         elif stype == "ats_lever":
             print("--> Polling Direct Lever Public ATS Boards...")
             df_lv = copilot_sources.scrape_lever_boards(

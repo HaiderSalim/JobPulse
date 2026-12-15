@@ -102,7 +102,22 @@ class TestJobPulseCore(unittest.TestCase):
     def test_extract_required_experience_and_seniority_gate(self):
         self.assertEqual(
             job_pulse.extract_required_experience("Junior DevOps Engineer", "1-2 years of Linux and Docker experience."),
-            2.0,
+            1.0,
+        )
+        # Company descriptions mentioning 'leading company' or 'senior engineers' must NOT falsely inflate years
+        self.assertEqual(
+            job_pulse.extract_required_experience(
+                "Global Internship Program - Full Stack",
+                "Getting insights into how a leading Cloud Security company develops its products alongside senior engineers.",
+            ),
+            0.5,
+        )
+        self.assertEqual(
+            job_pulse.extract_required_experience(
+                "Software Engineer",
+                "Join a leading platform team and collaborate with senior engineers and engineering managers.",
+            ),
+            1.5,
         )
         mid_level_floor = job_pulse.extract_required_experience(
             "Frontend Engineer (React Native)",
@@ -122,6 +137,7 @@ class TestJobPulseCore(unittest.TestCase):
         self.assertFalse(copilot_sources.is_target_engineering_role("Consulting Nurse"))
         self.assertFalse(copilot_sources.is_target_engineering_role("Audio Transcription Adjudicator V2 - Portuguese"))
         self.assertFalse(copilot_sources.is_target_engineering_role("Robotics Perception Engineer"))
+        self.assertFalse(copilot_sources.is_target_engineering_role("Finance Systems Engineer"))
 
     def test_stager_field_mapper_handles_custom_fields_and_unknowns(self):
         profile = copilot_tailor.load_candidate_profile(
@@ -253,6 +269,31 @@ class TestJobPulseCore(unittest.TestCase):
         )
         self.assertEqual(ca_locked["eligibility"], "Restricted")
 
+        turkey_title_locked = copilot_sources.classify_global_accessibility(
+            "Junior Software Engineer (Turkey)",
+            "Worldwide Remote",
+            "Worldwide",
+            "Work remotely from Turkey.",
+        )
+        self.assertEqual(turkey_title_locked["eligibility"], "Restricted")
+
+        israel_locked = copilot_sources.classify_global_accessibility(
+            "Backend Engineer",
+            "Remote, Israel",
+            "Remote, Israel",
+            "Join our engineering team.",
+        )
+        self.assertEqual(israel_locked["eligibility"], "Restricted")
+
+        canonical_global = copilot_sources.classify_global_accessibility(
+            "Site Reliability Engineer",
+            "Home based - Worldwide",
+            "Home based - Worldwide",
+            "Our distributed team works across countries (US, UK, Germany, Japan) and hires globally.",
+        )
+        self.assertEqual(canonical_global["eligibility"], "Eligible")
+        self.assertEqual(canonical_global["remote_scope"], "Remote (Worldwide)")
+
         true_worldwide = copilot_sources.classify_global_accessibility(
             "Platform Engineer",
             "Remote - Global",
@@ -308,13 +349,43 @@ class TestJobPulseCore(unittest.TestCase):
             }
         ]
         df_lv = copilot_sources.scrape_lever_boards(
-            companies=["supabase"],
+            companies=["toptal"],
             request_json_fn=lambda _url: fake_lever_payload,
             max_age_hours=0,
         )
         self.assertEqual(len(df_lv), 1)
-        self.assertEqual(df_lv.iloc[0]["company"], "Supabase")
+        self.assertEqual(df_lv.iloc[0]["company"], "Toptal")
         self.assertEqual(df_lv.iloc[0]["hiring_track"], "worldwide_eor")
+
+        fake_ashby_payload = {
+            "jobs": [
+                {
+                    "title": "Software Engineer - Infrastructure",
+                    "location": "Remote - Global",
+                    "isRemote": True,
+                    "isListed": True,
+                    "jobUrl": "https://jobs.ashbyhq.com/supabase/123",
+                    "applyUrl": "https://jobs.ashbyhq.com/supabase/123/application",
+                    "descriptionPlain": "Work from anywhere globally using Postgres, AWS, and Docker.",
+                },
+                {
+                    "title": "Backend Engineer",
+                    "location": "San Francisco, CA",
+                    "isRemote": False,
+                    "isListed": True,
+                    "jobUrl": "https://jobs.ashbyhq.com/supabase/456",
+                    "descriptionPlain": "Must reside in United States.",
+                },
+            ]
+        }
+        df_ash = copilot_sources.scrape_ashby_boards(
+            boards=["supabase"],
+            request_json_fn=lambda _url: fake_ashby_payload,
+            max_age_hours=0,
+        )
+        self.assertEqual(len(df_ash), 1)
+        self.assertEqual(df_ash.iloc[0]["company"], "Supabase")
+        self.assertEqual(df_ash.iloc[0]["remote_scope"], "Remote (Worldwide)")
 
     def test_himalayas_anywhere_api_parser(self):
         fake_himalayas = {
