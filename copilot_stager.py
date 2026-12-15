@@ -428,9 +428,9 @@ def match_field_value(
     if any(k in lbl for k in ("graduation year", "year of graduation", "expected graduation")):
         return "2026"
 
-    # 6. Attribution / Source (e.g. "Please mention Japan Dev on the application")
+    # 6. Attribution / Source (e.g. "Please mention Japan Dev on the application", "Application route*")
     if (
-        any(k in lbl for k in ("how did you hear", "where did you hear", "where did you find", "referred by", "referral", "job board"))
+        any(k in lbl for k in ("how did you hear", "where did you hear", "where did you find", "referred by", "referral", "job board", "application route", "application channel"))
         or (re.search(r"\b(?:application |candidate |lead )?source\b", lbl) and "open source" not in lbl)
     ):
         site_name = str(row.get("site") or "").strip()
@@ -454,7 +454,7 @@ def match_field_value(
     # 8. Visa, Work Authorization, Relocation, Remote/EOR, Notice Period & Start Date
     if any(k in lbl for k in ("visa sponsorship", "require sponsorship", "need sponsorship", "require a visa", "sponsor")):
         return "Yes"
-    if any(k in lbl for k in ("authorized to work", "legally authorized", "work authorization", "right to work", "eligible to work", "valid work permit", "currently reside in japan", "already live in japan")):
+    if any(k in lbl for k in ("authorized to work", "legally authorized", "work authorization", "right to work", "eligible to work", "valid work permit", "currently reside in japan", "currently residing in japan", "reside in japan", "already live in japan")):
         if "pakistan" in lbl:
             return "Yes"
         return "No"
