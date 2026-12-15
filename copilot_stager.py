@@ -21,6 +21,8 @@ import time
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+import copilot_tailor
+
 
 # Aggregator / career-page CTA buttons that lead TO the application form
 APPLY_ENTRY_PATTERNS = [
@@ -361,11 +363,164 @@ def _find_submit_locator(frame):
     return None, None
 
 
+def ensure_on_the_spot_documents(
+    info: Dict[str, Any],
+    profile: Optional[Dict[str, Any]],
+    job_row: Optional[Dict[str, Any]],
+    page=None,
+    output_root: str = "applications",
+) -> Dict[str, Any]:
+    """
+    Guarantees that `info` ALWAYS has an existing tailored Cover Letter file + plain cover note
+    (and Resume file) before touching any ATS form. If missing, generates them on the spot
+    using the job row and live page context.
+    """
+    updated = dict(info)
+    cover_path = str(updated.get("cover_letter_path") or "").strip()
+    cover_note = str(updated.get("cover_letter_note") or "").strip()
+    resume_path = str(updated.get("resume_path") or "").strip()
+
+    need_cover = not (cover_path and os.path.exists(cover_path)) or not cover_note
+    need_resume = not (resume_path and os.path.exists(resume_path))
+    if not need_cover and not need_resume:
+        return updated
+
+    active_profile = profile
+    if active_profile is None:
+        try:
+            active_profile = copilot_tailor.load_candidate_profile()
+        except Exception:
+            return updated
+
+    row = dict(job_row or {})
+    if page is not None and len(str(row.get("description") or "")) < 100:
+        try:
+            live_text = page.inner_text("body", timeout=2500)
+            row["description"] = re.sub(r"\s+", " ", live_text)[:2500]
+        except Exception:
+            pass
+    if not row.get("title"):
+        row["title"] = "Software Engineer"
+    if not row.get("company"):
+        row["company"] = "Hiring Team"
+
+    alignment = copilot_tailor.analyze_job_alignment(active_profile, row)
+    company_slug = copilot_tailor._slugify(alignment["company"], 20)
+    role_slug = copilot_tailor._slugify(alignment["title"], 28)
+    cand_slug = copilot_tailor._slugify(active_profile.get("identity", {}).get("name", "Candidate"), 24)
+    out_dir = os.path.abspath(os.path.join(output_root, "on_the_spot", f"{company_slug}_{role_slug}"))
+    os.makedirs(out_dir, exist_ok=True)
+
+    if need_cover:
+        cl_docx = os.path.join(out_dir, f"{cand_slug}_{company_slug}_Cover_Letter.docx")
+        _, plain_note = copilot_tailor.build_tailored_cover_letter(active_profile, alignment, cl_docx)
+        cl_pdf = copilot_tailor.try_convert_docx_to_pdf(cl_docx)
+        updated["cover_letter_path"] = cl_pdf or cl_docx
+        updated["cover_letter_note"] = plain_note
+        print(f"    ✨ Generated tailored Cover Letter on the spot: {updated['cover_letter_path']}")
+
+    if need_resume:
+        cv_docx = os.path.join(out_dir, f"{cand_slug}_{company_slug}_CV.docx")
+        copilot_tailor.build_tailored_cv_docx(active_profile, alignment, cv_docx)
+        cv_pdf = copilot_tailor.try_convert_docx_to_pdf(cv_docx)
+        updated["resume_path"] = cv_pdf or cv_docx
+        print(f"    ✨ Generated tailored CV on the spot: {updated['resume_path']}")
+
+    return updated
+
+
+def _attach_via_button_or_manual_entry(
+    page,
+    frame,
+    section_pattern: str,
+    file_path: Optional[str],
+    fallback_text: Optional[str] = None,
+) -> Optional[str]:
+    """
+    Handles modern React ATS upload widgets (especially Greenhouse's 'Attach / Dropbox /
+    Google Drive / Enter manually' button groups) where <input type='file'> is triggered via
+    a file chooser click rather than directly present in the DOM.
+    """
+    try:
+        # Mark the tightest section container matching section_pattern (e.g. 'cover letter' or 'resume')
+        matched_id = frame.evaluate(
+            """(pattern) => {
+                const re = new RegExp(pattern, 'i');
+                const containers = Array.from(document.querySelectorAll('div, fieldset, section'));
+                let best = null;
+                let bestLen = Infinity;
+                for (const c of containers) {
+                    const txt = (c.innerText || '').trim();
+                    if (!txt || txt.length > 900) continue;
+                    if (!re.test(txt)) continue;
+                    const btns = Array.from(c.querySelectorAll('button, [role="button"]'));
+                    const hasAttach = btns.some(b => /^attach$/i.test((b.innerText || '').trim()));
+                    const hasManual = btns.some(b => /enter manually/i.test((b.innerText || '').trim()));
+                    if ((hasAttach || hasManual) && txt.length < bestLen) {
+                        best = c;
+                        bestLen = txt.length;
+                    }
+                }
+                if (best) {
+                    const tag = 'jp-upload-' + Math.random().toString(36).slice(2, 8);
+                    best.setAttribute('data-jp-upload', tag);
+                    return tag;
+                }
+                return null;
+            }""",
+            section_pattern,
+        )
+        if not matched_id:
+            return None
+
+        container = frame.locator(f"[data-jp-upload='{matched_id}']").first
+
+        # 1. Try clicking 'Attach' via Playwright FileChooser
+        if file_path and os.path.exists(file_path):
+            attach_btn = container.locator("button:has-text('Attach'), [role='button']:has-text('Attach')").first
+            if attach_btn.count() > 0 and attach_btn.is_visible():
+                try:
+                    attach_btn.scroll_into_view_if_needed(timeout=1500)
+                    with page.expect_file_chooser(timeout=4000) as fc_info:
+                        attach_btn.click(timeout=3000)
+                    fc_info.value.set_files(file_path)
+                    time.sleep(0.8)
+                    return "Attach (FileChooser)"
+                except Exception:
+                    # Sometimes clicking Attach reveals a hidden input[type='file'] inside the container
+                    inner_file = container.locator("input[type='file']").first
+                    if inner_file.count() > 0:
+                        try:
+                            inner_file.set_input_files(file_path)
+                            time.sleep(0.6)
+                            return "Attach (Hidden Input)"
+                        except Exception:
+                            pass
+
+        # 2. Fallback: click 'Enter manually' and fill the revealed textarea
+        if fallback_text:
+            manual_btn = container.locator("button:has-text('Enter manually'), [role='button']:has-text('Enter manually')").first
+            if manual_btn.count() > 0 and manual_btn.is_visible():
+                manual_btn.scroll_into_view_if_needed(timeout=1500)
+                manual_btn.click(timeout=3000)
+                time.sleep(0.5)
+                ta = container.locator("textarea").first
+                if ta.count() == 0:
+                    ta = frame.locator("textarea[id*='cover' i], textarea[name*='cover' i]").first
+                if ta.count() > 0 and ta.is_visible():
+                    ta.fill(fallback_text)
+                    return "Enter manually (Textarea)"
+    except Exception:
+        return None
+    return None
+
+
 def _inspect_and_fill_frame(
     frame,
     info: Dict[str, Any],
     profile: Optional[Dict[str, Any]],
     job_row: Optional[Dict[str, Any]],
+    page=None,
 ) -> Tuple[List[str], List[Dict[str, Any]]]:
     """
     Scans every visible input/textarea/select in `frame`, fills recognized fields,
@@ -375,44 +530,66 @@ def _inspect_and_fill_frame(
     unknown_required: List[Dict[str, Any]] = []
 
     # 1. File uploads (Tailored CV + Tailored Cover Letter)
+    resume_done = False
+    cover_done = False
     try:
         file_inputs = frame.locator("input[type='file']")
         f_count = file_inputs.count()
         resume_path = info.get("resume_path")
         cover_path = info.get("cover_letter_path")
-        resume_done = False
-        cover_done = False
         for i in range(f_count):
-            inp = file_inputs.nth(i)
-            meta = (
-                (inp.get_attribute("name") or "")
-                + " "
-                + (inp.get_attribute("id") or "")
-                + " "
-                + (inp.get_attribute("aria-label") or "")
-            ).lower()
             try:
-                parent_txt = inp.evaluate("e => (e.closest('div,section,label,fieldset') || e.parentElement)?.innerText || ''").lower()[:200]
-            except Exception:
-                parent_txt = ""
-            combined = f"{meta} {parent_txt}"
+                inp = file_inputs.nth(i)
+                meta = (
+                    (inp.get_attribute("name") or "")
+                    + " "
+                    + (inp.get_attribute("id") or "")
+                    + " "
+                    + (inp.get_attribute("aria-label") or "")
+                ).lower()
+                try:
+                    parent_txt = inp.evaluate("e => (e.closest('div,section,label,fieldset') || e.parentElement)?.innerText || ''").lower()[:200]
+                except Exception:
+                    parent_txt = ""
+                combined = f"{meta} {parent_txt}"
 
-            if ("jlpt" in combined or "profile image" in combined or "avatar" in combined or "photo" in combined):
+                if ("jlpt" in combined or "profile image" in combined or "avatar" in combined or "photo" in combined):
+                    continue
+                if ("cover" in combined) and cover_path and os.path.exists(cover_path) and not cover_done:
+                    inp.set_input_files(cover_path)
+                    filled.append("Tailored Cover Letter Upload")
+                    cover_done = True
+                elif ("resume" in combined or "cv" in combined or i == 0) and resume_path and os.path.exists(resume_path) and not resume_done:
+                    inp.set_input_files(resume_path)
+                    filled.append("Tailored CV Upload")
+                    resume_done = True
+                elif cover_path and os.path.exists(cover_path) and not cover_done and resume_done:
+                    inp.set_input_files(cover_path)
+                    filled.append("Tailored Cover Letter Upload")
+                    cover_done = True
+            except Exception:
                 continue
-            if ("cover" in combined) and cover_path and os.path.exists(cover_path) and not cover_done:
-                inp.set_input_files(cover_path)
-                filled.append("Tailored Cover Letter Upload")
-                cover_done = True
-            elif ("resume" in combined or "cv" in combined or i == 0) and resume_path and os.path.exists(resume_path) and not resume_done:
-                inp.set_input_files(resume_path)
-                filled.append("Tailored CV Upload")
-                resume_done = True
-            elif cover_path and os.path.exists(cover_path) and not cover_done and resume_done:
-                inp.set_input_files(cover_path)
-                filled.append("Tailored Cover Letter Upload")
-                cover_done = True
     except Exception:
         pass
+
+    # 1b. Greenhouse / React ATS button-group uploads ('Attach' / 'Enter manually') when file inputs aren't directly attached
+    if page is not None:
+        if not resume_done and info.get("resume_path"):
+            res_mode = _attach_via_button_or_manual_entry(page, frame, r"resume|cv", info.get("resume_path"))
+            if res_mode:
+                filled.append(f"Tailored CV ({res_mode})")
+                resume_done = True
+        if not cover_done and (info.get("cover_letter_path") or info.get("cover_letter_note")):
+            cl_mode = _attach_via_button_or_manual_entry(
+                page,
+                frame,
+                r"cover\s*letter",
+                info.get("cover_letter_path"),
+                fallback_text=info.get("cover_letter_note"),
+            )
+            if cl_mode:
+                filled.append(f"Tailored Cover Letter ({cl_mode})")
+                cover_done = True
 
     # 2. Extract all visible text/email/tel/number/url/textarea/select elements with resolved human labels
     try:
@@ -580,10 +757,13 @@ def stage_external_ats_application(
         else:
             break
 
+    # Ensure tailored Cover Letter & CV always exist (generate on the spot if missing!)
+    info = ensure_on_the_spot_documents(info, profile=profile, job_row=job_row, page=page)
+
     # Pass 2: Multi-step form loop (up to 6 wizard steps)
     for step_idx in range(1, 7):
         active_frame = find_best_application_frame(page)
-        filled, unknown_req = _inspect_and_fill_frame(active_frame, info, profile=profile, job_row=job_row)
+        filled, unknown_req = _inspect_and_fill_frame(active_frame, info, profile=profile, job_row=job_row, page=page)
         if filled:
             print(f"    ✓ Step {step_idx} auto-filled ({len(filled)} fields): {', '.join(filled[:8])}")
 

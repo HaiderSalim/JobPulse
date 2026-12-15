@@ -151,6 +151,39 @@ class TestJobPulseCore(unittest.TestCase):
             copilot_stager.match_field_value("Favorite favorite_custom_pet_name", "text", info, profile, job_row)
         )
 
+    def test_stager_generates_cover_letter_on_the_spot_when_missing(self):
+        profile = copilot_tailor.load_candidate_profile(
+            os.path.join(os.path.dirname(__file__), "candidate_profile.example.json")
+        )
+        info = {
+            "full_name": "Haider Salim",
+            "email": "haider@example.com",
+            "resume_path": "",
+            "cover_letter_path": "",
+            "cover_letter_note": "",
+        }
+        job_row = {
+            "company": "Stripe",
+            "title": "Cloud & DevOps Engineer",
+            "location": "Remote (Worldwide)",
+            "description": "AWS, Terraform, Kubernetes, Docker, Python, and GitHub Actions CI/CD.",
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch.object(copilot_tailor, "try_convert_docx_to_pdf", return_value=None):
+                updated = copilot_stager.ensure_on_the_spot_documents(
+                    info,
+                    profile=profile,
+                    job_row=job_row,
+                    page=None,
+                    output_root=tmpdir,
+                )
+            self.assertTrue(os.path.exists(updated["cover_letter_path"]))
+            self.assertTrue(os.path.exists(updated["resume_path"]))
+            self.assertIn("Stripe", updated["cover_letter_note"])
+            cl_doc = Document(updated["cover_letter_path"])
+            cl_text = "\n".join(p.text for p in cl_doc.paragraphs)
+            self.assertIn("Stripe", cl_text)
+
     def test_fake_remote_vs_true_worldwide_eor_classifier(self):
         us_locked = copilot_sources.classify_global_accessibility(
             "Remote DevOps Engineer",
