@@ -46,6 +46,7 @@ except ImportError:
     scrape_jobs = None
 
 import copilot_sources
+import copilot_stager
 import copilot_tailor
 
 # Ensure UTF-8 output encoding and real-time line buffering on Windows consoles
@@ -614,17 +615,23 @@ class DynamicCVParser:
         return "None"
 
     def to_applicant_dict(self, profile_config):
-        extracted_name = self.extract_name(profile_config.get("full_name") or "")
-        extracted_role = self.extract_target_role()
-        extracted_email = self.extract_email(profile_config.get("email") or "")
-        extracted_phone = self.extract_phone(profile_config.get("phone") or "")
-        extracted_loc = self.extract_location(profile_config.get("location") or "Lahore, Pakistan")
-        li, gh, pf = self.extract_links(
+        extracted_name = profile_config.get("full_name") or self.extract_name("")
+        extracted_role = profile_config.get("target_role") or self.extract_target_role()
+        extracted_email = profile_config.get("email") or self.extract_email("")
+        extracted_phone = profile_config.get("phone") or self.extract_phone("")
+        extracted_loc = profile_config.get("location") or self.extract_location("Lahore, Pakistan")
+        li_d, gh_d, pf_d = self.extract_links(
             profile_config.get("linkedin_url") or "",
             profile_config.get("github_url") or "",
             profile_config.get("portfolio_url") or ""
         )
-        exp_years = self.extract_experience_years(profile_config.get("years_of_experience", 2.0))
+        li = profile_config.get("linkedin_url") or li_d
+        gh = profile_config.get("github_url") or gh_d
+        pf = profile_config.get("portfolio_url") or pf_d
+        if profile_config.get("years_of_experience") is not None:
+            exp_years = float(profile_config["years_of_experience"])
+        else:
+            exp_years = self.extract_experience_years(2.0)
         skills = self.extract_dynamic_skills()
         detected_jlpt = self.extract_jlpt_level()
         jlpt_val = profile_config.get("user_jlpt_level") or detected_jlpt
@@ -748,21 +755,30 @@ def extract_required_experience(title, description, strict_seniority_gate=True):
             except Exception:
                 pass
 
+    # Enforce explicit level-badge floors (Japan Dev 'Mid-level or above', TokyoDev 'Intermediate level')
+    combined_text = (title_lower + " " + desc_clean).lower()
+    badge_floor = 0.0
+    if any(k in combined_text for k in ['intermediate to senior', 'mid-level to senior', 'senior or above', 'senior level']):
+        badge_floor = 4.5
+    elif any(k in combined_text for k in ['minimum experience mid-level', 'mid-level or above', 'mid level or above', 'intermediate level', 'mid-level', 'mid level']):
+        badge_floor = 3.0
+
     if detected_values:
         max_exp = max(detected_values)
         if is_senior_title and strict_seniority_gate:
-            return max(4.5, max_exp)
-        return max_exp
+            return max(4.5, max_exp, badge_floor)
+        return max(max_exp, badge_floor)
 
     # 3. Check for explicit seniority text badges in title or description if no numerical years found
-    combined_text = (title_lower + " " + desc_clean).lower()
+    if badge_floor > 0.0:
+        return badge_floor
     if any(k in combined_text for k in ['lead', 'principal', 'staff', 'director', 'vp', 'head of']):
         return 7.0 if strict_seniority_gate else 5.0
     if any(k in combined_text for k in ['senior or above', 'senior level', 'senior', 'sr.', 'manager', 'architect']):
         return 5.0
     if any(k in combined_text for k in ['intermediate level', 'mid-level', 'mid level', 'intermediate']):
         return 3.0
-    if any(k in combined_text for k in ['junior', 'jr.', 'entry', 'associate']):
+    if any(k in combined_text for k in ['junior', 'jr.', 'entry', 'associate', 'new grad']):
         return 1.0
     if any(k in combined_text for k in ['intern', 'internship', 'graduate']):
         return 0.5
@@ -1080,6 +1096,7 @@ def detect_jlpt_requirement(title, description, existing_tag=None):
     # 1. Negative patterns: Explicitly NO Japanese required / English only
     no_japanese_patterns = [
         r'\bno\s+japanese\s+(?:is\s+)?(?:required|needed|necessary)\b',
+        r'\bjapanese\s*:\s*not\s+(?:required|needed|necessary)\b',
         r'\bjapanese\s+(?:is\s+)?not\s+(?:required|needed|necessary)\b',
         r'\bzero\s+japanese\s+(?:required|needed)\b',
         r'\bno\s+japanese\b',
@@ -2067,10 +2084,15 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
         print(f"\n⚠️ Queue file not found: {csv_path}")
         return
 
-    df = pd.read_csv(csv_path)
+    df = pd.read_csv(csv_path, keep_default_na=False)
     if df.empty:
         print("\n⚠️ Matched jobs queue is empty. No jobs to apply to.")
         return
+
+    try:
+        cand_profile = copilot_tailor.load_candidate_profile()
+    except Exception:
+        cand_profile = None
 
     user_data_dir = browser_config.get("playwright_user_data_dir", "./playwright_profile")
     headless = browser_config.get("headless", False)
@@ -2151,7 +2173,14 @@ def run_playwright_auto_apply(csv_path, info, browser_config):
                 elif "indeed.com" in page.url:
                     handle_indeed_job(page, context, row_info, pause_before_submit=pause_before_submit)
                 else:
-                    handle_external_ats_apply(page, row_info, pause_before_submit=pause_before_submit)
+                    copilot_stager.stage_external_ats_application(
+                        page,
+                        context,
+                        row_info,
+                        profile=cand_profile,
+                        job_row=row.to_dict(),
+                        pause_before_submit=pause_before_submit,
+                    )
 
                 applied_count += 1
                 time.sleep(1.5)
@@ -2404,11 +2433,13 @@ def main():
     excluded_keywords = exp_cfg.get("excluded_title_keywords", [])
     def is_title_allowed(t):
         t_low = str(t).lower()
-        return not any(ex in t_low for ex in excluded_keywords)
+        if any(ex in t_low for ex in excluded_keywords):
+            return False
+        return copilot_sources.is_target_engineering_role(t)
 
     all_jobs_df = all_jobs_df[all_jobs_df['title'].apply(is_title_allowed)].copy()
-    all_jobs_df.drop_duplicates(subset=['job_url'], inplace=True)
-    all_jobs_df.drop_duplicates(subset=['company', 'title'], inplace=True)
+    all_jobs_df = all_jobs_df.drop_duplicates(subset=['job_url'])
+    all_jobs_df = all_jobs_df.drop_duplicates(subset=['company', 'title'])
 
     # 6. Apply Accurate Experience, Remote Scope, Visa Detection, JLPT Detection & Composite Scoring
     remote_cfg = cfg.get("remote_filtering", {})

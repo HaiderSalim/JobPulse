@@ -9,6 +9,7 @@ from docx import Document
 
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 import copilot_sources
+import copilot_stager
 import copilot_tailor
 import job_pulse
 
@@ -88,6 +89,10 @@ class TestJobPulseCore(unittest.TestCase):
             "None",
         )
         self.assertEqual(
+            job_pulse.detect_jlpt_requirement("DevOps Engineer", "Language Requirements Japanese: Not Required English: Business Level"),
+            "None",
+        )
+        self.assertEqual(
             job_pulse.detect_jlpt_requirement("Cloud Engineer", "Conversational Japanese (JLPT N3 or higher)."),
             "N3",
         )
@@ -99,12 +104,52 @@ class TestJobPulseCore(unittest.TestCase):
             job_pulse.extract_required_experience("Junior DevOps Engineer", "1-2 years of Linux and Docker experience."),
             2.0,
         )
+        mid_level_floor = job_pulse.extract_required_experience(
+            "Frontend Engineer (React Native)",
+            "Minimum Experience Mid-level or above. 1+ year React preferred.",
+        )
+        self.assertGreaterEqual(mid_level_floor, 3.0)
         senior_years = job_pulse.extract_required_experience(
             "Staff Cloud Architect",
             "Lead multi-region infrastructure architecture.",
             strict_seniority_gate=True,
         )
         self.assertGreaterEqual(senior_years, 5.0)
+
+    def test_target_engineering_role_filter_rejects_noise(self):
+        self.assertTrue(copilot_sources.is_target_engineering_role("Cloud & DevOps Engineer"))
+        self.assertTrue(copilot_sources.is_target_engineering_role("Full Stack Software Engineer"))
+        self.assertFalse(copilot_sources.is_target_engineering_role("Consulting Nurse"))
+        self.assertFalse(copilot_sources.is_target_engineering_role("Audio Transcription Adjudicator V2 - Portuguese"))
+        self.assertFalse(copilot_sources.is_target_engineering_role("Robotics Perception Engineer"))
+
+    def test_stager_field_mapper_handles_custom_fields_and_unknowns(self):
+        profile = copilot_tailor.load_candidate_profile(
+            os.path.join(os.path.dirname(__file__), "candidate_profile.example.json")
+        )
+        info = {
+            "full_name": "Haider Salim",
+            "email": "haider@example.com",
+            "portfolio": "https://haidersalim.netlify.app",
+            "cover_letter_note": "A" * 1500,
+        }
+        job_row = {"site": "JapanDev", "company": "Rakuten", "title": "DevOps Engineer"}
+
+        self.assertEqual(
+            copilot_stager.match_field_value("How did you hear about us?", "text", info, profile, job_row),
+            "Japan Dev",
+        )
+        msg = copilot_stager.match_field_value("Message to Rakuten Group", "textarea", info, profile, job_row, max_length=1200)
+        self.assertIsNotNone(msg)
+        self.assertLessEqual(len(msg), 1200)
+        self.assertEqual(
+            copilot_stager.match_field_value("Do you require visa sponsorship?", "select", info, profile, job_row),
+            "Yes",
+        )
+        # Truly unknown custom question returns None so interactive/LLM fallback handles it
+        self.assertIsNone(
+            copilot_stager.match_field_value("Favorite favorite_custom_pet_name", "text", info, profile, job_row)
+        )
 
     def test_fake_remote_vs_true_worldwide_eor_classifier(self):
         us_locked = copilot_sources.classify_global_accessibility(

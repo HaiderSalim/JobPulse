@@ -20,9 +20,39 @@ DEFAULT_GREENHOUSE_BOARDS: Dict[str, Dict[str, str]] = {
     "grafanalabs": {"name": "Grafana Labs", "default_scope": "Remote (Worldwide)"},
     "tailscale": {"name": "Tailscale", "default_scope": "Remote (Worldwide)"},
     "wikimedia": {"name": "Wikimedia Foundation", "default_scope": "Remote (Worldwide)"},
+    "cloudflare": {"name": "Cloudflare", "default_scope": "Remote / Global"},
+    "sentry": {"name": "Sentry", "default_scope": "Remote / Global"},
+    "render": {"name": "Render", "default_scope": "Remote (Worldwide)"},
     "wovenbytoyota": {"name": "Woven by Toyota", "default_scope": "Tokyo, Japan"},
     "smartnews": {"name": "SmartNews", "default_scope": "Tokyo, Japan"},
 }
+
+TARGET_ENGINEERING_KEYWORDS = (
+    "software engineer", "devops", "cloud engineer", "site reliability", "sre",
+    "platform engineer", "infrastructure engineer", "backend engineer", "back-end",
+    "full stack", "full-stack", "fullstack", "systems engineer", "python engineer",
+    "python developer", "typescript", "web developer", "frontend engineer", "front-end",
+    "application engineer", "kubernetes", "terraform", "aws engineer", "release engineer",
+)
+
+NON_TARGET_TITLE_KEYWORDS = (
+    "nurse", "transcription", "adjudicator", "annotation", "annotator", "linguist",
+    "translator", "copywriter", "sales", "account executive", "recruiter", "talent",
+    "marketing", "designer", "product manager", "project manager", "scrum master",
+    "robotics", "perception", "mechanical", "electrical", "hardware", "firmware",
+    "embedded", "embedded linux", "ios ", "android ", "swift", "kotlin", "mobile (ios)",
+    "analista", "desenvolvedor", "ingeniero", "qa engineer", "quality assurance",
+    "evaluation specialist", "prompt engineer", "helpdesk", "desktop support",
+    "data scientist", "machine learning researcher", "ai researcher",
+)
+
+
+def is_target_engineering_role(title: str) -> bool:
+    """Strict software/cloud/devops/fullstack title filter rejecting non-tech and hardware noise."""
+    t = f" {str(title or '').lower()} "
+    if any(bad in t for bad in NON_TARGET_TITLE_KEYWORDS):
+        return False
+    return any(good in t for good in TARGET_ENGINEERING_KEYWORDS)
 
 DEFAULT_LEVER_BOARDS: Dict[str, Dict[str, str]] = {
     "supabase": {"name": "Supabase", "default_scope": "Remote (Worldwide)"},
@@ -193,12 +223,8 @@ def scrape_greenhouse_boards(
 
         for item in payload.get("jobs", []):
             title = str(item.get("title", "")).strip()
-            if not title:
+            if not title or not is_target_engineering_role(title):
                 continue
-            if kw_filters and not any(w in title.lower() for kw in kw_filters for w in kw.split() if len(w) > 2):
-                # Keep broadly technical engineering roles
-                if not any(eng in title.lower() for eng in ("engineer", "devops", "cloud", "sre", "platform", "backend", "full stack", "fullstack", "infrastructure", "developer")):
-                    continue
 
             if not _is_within_age(item.get("updated_at"), max_age_hours):
                 continue
@@ -256,9 +282,7 @@ def scrape_lever_boards(
 
         for item in payload:
             title = str(item.get("text", "")).strip()
-            if not title:
-                continue
-            if not any(eng in title.lower() for eng in ("engineer", "devops", "cloud", "sre", "platform", "backend", "full stack", "fullstack", "infrastructure", "developer")):
+            if not title or not is_target_engineering_role(title):
                 continue
 
             created_at = item.get("createdAt")
@@ -321,7 +345,7 @@ def scrape_himalayas_api(
     rows: List[dict] = []
     for item in payload.get("jobs", []):
         title = str(item.get("title", "")).strip()
-        if not title:
+        if not title or not is_target_engineering_role(title):
             continue
         restrictions = item.get("locationRestrictions") or []
         if isinstance(restrictions, list) and len(restrictions) == 0:
@@ -375,6 +399,8 @@ def scrape_jobicy_api(
     rows: List[dict] = []
     for item in payload.get("jobs", []):
         title = str(item.get("jobTitle", "")).strip()
+        if not title or not is_target_engineering_role(title):
+            continue
         job_geo = str(item.get("jobGeo", "Anywhere")).strip()
         desc_text = strip_html_to_text(str(item.get("jobDescription") or item.get("jobExcerpt") or ""))
         geo = classify_global_accessibility(title, job_geo, job_geo, desc_text)
