@@ -1267,7 +1267,7 @@ def _fill_radio_and_toggle_groups(
 
 
 def _fill_checkboxes(frame) -> List[str]:
-    """Auto-checks required privacy/GDPR/terms/consent checkboxes without touching marketing opt-ins."""
+    """Auto-checks ONLY privacy/GDPR/terms/consent checkboxes — never checks unrelated multi-select options."""
     filled: List[str] = []
     try:
         cbs = frame.evaluate(
@@ -1277,24 +1277,30 @@ def _fill_checkboxes(frame) -> List[str]:
                 boxes.forEach((cb, i) => {
                     if (cb.checked || cb.disabled) return;
                     const rect = cb.getBoundingClientRect();
-                    const lblEl = (cb.id ? document.querySelector(`label[for="${CSS.escape(cb.id)}"]`) : null) || cb.closest("label") || cb.closest("div, li, fieldset");
-                    const txt = (lblEl ? lblEl.innerText : cb.getAttribute("aria-label") || "").trim().replace(/\\s+/g, " ");
-                    const required = cb.required || cb.getAttribute("aria-required") === "true" || /\\*/.test(txt);
-                    if (rect.width === 0 && rect.height === 0 && !lblEl) return;
+                    const ownLabel = (cb.id ? document.querySelector(`label[for="${CSS.escape(cb.id)}"]`) : null) || cb.closest("label");
+                    const ownTxt = (ownLabel ? ownLabel.innerText : cb.getAttribute("aria-label") || "").trim().replace(/\\s+/g, " ");
+                    // Include direct fieldset/question heading ONLY if compact (< 260 chars) so we never grab sibling questions
+                    const grp = cb.closest("fieldset, div[class*='checkbox' i]");
+                    const grpTxt = (grp && (grp.innerText || "").length <= 260) ? (grp.innerText || "").trim().replace(/\\s+/g, " ") : "";
+                    const txt = ownTxt || grpTxt;
+                    const required = cb.required || cb.getAttribute("aria-required") === "true";
+                    if (rect.width === 0 && rect.height === 0 && !ownLabel) return;
                     const tag = "jp-cb-" + i;
                     cb.setAttribute("data-jp-cb", tag);
-                    out.push({ key: tag, label: txt.slice(0, 180), required });
+                    out.push({ key: tag, ownLabel: ownTxt.slice(0, 180), groupText: grpTxt.slice(0, 220), required });
                 });
                 return out;
             }"""
         )
-        consent_re = re.compile(r"(privacy|consent|gdpr|terms|policy|agree|acknowledge|certify|confirm|18|data processing|candidate notice)", re.I)
-        optout_re = re.compile(r"(do not|opt out|marketing|newsletter|promotional)", re.I)
+        consent_re = re.compile(r"(privacy|consent|gdpr|terms|policy|i agree|acknowledge|certify|data processing|candidate notice|recruit-term)", re.I)
+        optout_re = re.compile(r"(do not|opt out|marketing|newsletter|promotional|applied to .* before|previously applied)", re.I)
         for cb in cbs or []:
-            lbl = cb["label"]
-            if optout_re.search(lbl) and not cb["required"]:
+            own_lbl = cb.get("ownLabel", "")
+            grp_txt = cb.get("groupText", "")
+            combined = f"{own_lbl} {grp_txt}"
+            if optout_re.search(combined):
                 continue
-            if cb["required"] or consent_re.search(lbl):
+            if consent_re.search(own_lbl) or (cb["required"] and consent_re.search(combined)):
                 try:
                     loc = frame.locator(f"[data-jp-cb='{cb['key']}']").first
                     loc.scroll_into_view_if_needed(timeout=1500)
