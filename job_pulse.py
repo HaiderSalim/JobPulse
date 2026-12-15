@@ -1,12 +1,26 @@
 import os
 import sys
+
+# Auto-relaunch inside local .venv when invoked via bare `python3 job_pulse.py`
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+for _venv_rel in (os.path.join(".venv", "bin", "python3"), os.path.join(".venv", "Scripts", "python.exe")):
+    _venv_py = os.path.join(_SCRIPT_DIR, _venv_rel)
+    if os.path.exists(_venv_py) and sys.prefix == sys.base_prefix:
+        try:
+            import pandas as _pd_probe  # noqa: F401
+        except ImportError:
+            os.execv(_venv_py, [_venv_py] + sys.argv)
+        break
+
 import io
 import re
 import glob
 import json
+import math
 import time
 import random
 import argparse
+from collections import Counter
 import requests
 import pandas as pd
 from bs4 import BeautifulSoup
@@ -15,9 +29,20 @@ import xml.etree.ElementTree as ET
 from pypdf import PdfReader
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
-from jobspy import scrape_jobs
+
+try:
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    from sklearn.metrics.pairwise import cosine_similarity
+    HAS_SKLEARN = True
+except ImportError:
+    TfidfVectorizer = None
+    cosine_similarity = None
+    HAS_SKLEARN = False
+
+try:
+    from jobspy import scrape_jobs
+except ImportError:
+    scrape_jobs = None
 
 import copilot_sources
 import copilot_tailor
@@ -811,6 +836,9 @@ def parse_job_type(raw_type, text=""):
 
 def scrape_jobspy_platform(site, search_terms, regions, is_remote, max_results, max_hours):
     """Scrapes jobs via JobSpy (LinkedIn, Indeed, Glassdoor, ZipRecruiter)."""
+    if scrape_jobs is None:
+        print(f"    ℹ️ Skipping {site.upper()} (optional python-jobspy package not installed in this Python build; using direct ATS & API feeds).")
+        return []
     frames = []
     print(f"--> Scanning {site.upper()} via JobSpy...")
 
@@ -1348,9 +1376,30 @@ def compute_composite_matches(df, cv_text, cv_skills, target_role=None, search_t
     descriptions = (df['title'].astype(str) + " " + df['description'].astype(str)).tolist()
     corpus = [cv_text] + descriptions
 
-    vectorizer = TfidfVectorizer(stop_words='english')
-    tfidf_mat = vectorizer.fit_transform(corpus)
-    tfidf_sims = cosine_similarity(tfidf_mat[0:1], tfidf_mat[1:])[0]
+    if HAS_SKLEARN and TfidfVectorizer is not None:
+        vectorizer = TfidfVectorizer(stop_words='english')
+        tfidf_mat = vectorizer.fit_transform(corpus)
+        tfidf_sims = cosine_similarity(tfidf_mat[0:1], tfidf_mat[1:])[0]
+    else:
+        # Pure-Python stdlib TF-IDF cosine-similarity fallback (Python 3.15+ safe)
+        stop = {"the", "and", "for", "with", "that", "this", "from", "are", "you", "will", "our", "your", "have"}
+        tokenized = [[w for w in re.findall(r"[a-z0-9+#.]{2,}", doc.lower()) if w not in stop] for doc in corpus]
+        n_docs = len(tokenized)
+        df_counts = Counter(w for doc in tokenized for w in set(doc))
+        idf = {w: math.log((1 + n_docs) / (1 + c)) + 1.0 for w, c in df_counts.items()}
+
+        def _vec(tokens):
+            tf = Counter(tokens)
+            v = {w: count * idf.get(w, 1.0) for w, count in tf.items()}
+            norm = math.sqrt(sum(val * val for val in v.values())) or 1.0
+            return {w: val / norm for w, val in v.items()}
+
+        cv_vec = _vec(tokenized[0])
+        tfidf_sims = []
+        for doc_tokens in tokenized[1:]:
+            d_vec = _vec(doc_tokens)
+            sim = sum(val * d_vec.get(w, 0.0) for w, val in cv_vec.items())
+            tfidf_sims.append(sim)
 
     composite_scores = []
     matched_skills_list = []
@@ -2216,7 +2265,7 @@ def main():
     parser.add_argument("--scrape-only", action="store_true", help="Run scrapers without launching auto-apply")
     parser.add_argument("--copilot", action="store_true", help="Run Career Copilot discovery + generate tailored 1-page CV/CL PDFs & Referral Kits")
     parser.add_argument("--tailor-top", type=int, default=None, help="Generate tailored CV/Cover Letter/Outreach packets for top N matched jobs")
-    parser.add_argument("--no-llm", action="store_true", help="Force 100% offline deterministic tailoring even if API keys are set")
+    parser.add_argument("--no-llm", action="store_true", help="Force 100%% offline deterministic tailoring even if API keys are set")
     parser.add_argument("--apply-only", action="store_true", help="Run auto-apply on existing Matched_Jobs_Queue.csv")
     parser.add_argument("--auto-submit", action="store_true", help="Force automatic submission without pausing at review screen")
     parser.add_argument("--review-first", action="store_true", help="Pause at final review step for 1-click confirmation before submitting")
